@@ -26,4 +26,4 @@ Lo script crea e verifica il pacchetto `travaso_<versione>_mac.dmg`. Se Lazarus 
 
 ## Ricette
 
-Modificare i file in `ricette/`. Dopo aver compilato Travaso, usare `bash 0_ricette.sh` per validare i file e generare il catalogo. Il validatore usa il binario del progetto e su Linux richiede un display GTK. Il catalogo da servire all'app viene conservato in `catalogo/ricette.txt`.
+Modificare i file in `ricette/`. Dopo aver compilato Travaso, usare `bash 0_ricette.sh` per validare i file e generare il catalogo. Il validatore usa il binario del progetto e su Linux richiede un display GTK. Gli elenchi letti dall'app sono `catalogo/ricette.txt` (ricette confermate) e `catalogo/da-provare.txt` (le altre). `ricette/OPZIONI.txt` contiene l'interruttore della ricerca sul web, spenta per impostazione predefinita. Vedi `ricette/LEGGIMI.txt`.

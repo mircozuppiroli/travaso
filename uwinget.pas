@@ -246,51 +246,86 @@ begin
 end;
 
 procedure CercaTutto(const ANome: string; ACatalogo: Boolean; out ALinux: TVersioni; out ATrovati: TTrovati);
-var i: Integer; v: TVersione;
+var i, k: Integer; v: TVersione; l: TVersioni; id: string;
 begin
   ALinux := nil; ATrovati := nil;
+  if Indirizzo(ANome, id) <> inNo then
+  begin
+    v := FlatpakDi(id);
+    if v.Modo <> mNessuno then begin SetLength(ALinux, 1); ALinux[0] := v; end;
+    Exit;
+  end;
   if ACatalogo then ATrovati := CercaWinget(ANome);
   { Con il nome per esteso e l'autore si riconosce meglio la versione Linux. }
   v := Default(TVersione);
   if (ATrovati <> nil) and (ATrovati[0].Voto = 0) then
     v := CercaVersione(ATrovati[0].Nome, ATrovati[0].Autore, '');
   if (v.Modo = mNessuno) or v.Dubbio then v := CercaVersione(ANome, '', '');
-  if v.Modo <> mNessuno then begin SetLength(ALinux, 1); ALinux[0] := v; end;
   { Poi quelli che c'entrano: un pezzo del nome, o la descrizione. }
-  for v in CercaPerParole(ANome) do
+  l := CercaPerParole(ANome);
+  if v.Modo <> mNessuno then
   begin
-    if Length(ALinux) >= 5 then Break;
-    if (ALinux <> nil) and (Prodotto(ALinux[0].Nome) = Prodotto(v.Nome)) then Continue;
-    SetLength(ALinux, Length(ALinux) + 1);
-    ALinux[High(ALinux)] := v;
+    { Se e' anche fra questi, si prende di qui: c'e' la versione, e il deb accanto. }
+    k := -1;
+    for i := 0 to High(l) do
+      if (k < 0) and (l[i].Modo = v.Modo) and (l[i].Id = v.Id) then k := i;
+    if k >= 0 then
+    begin
+      l[k].Dubbio := v.Dubbio;
+      l[k].Frase := v.Frase;
+      if l[k].Gemella then Dec(k);
+      l[k].Sicura := not v.Dubbio;
+      ALinux := Copy(l, k, 1);
+      if (k < High(l)) and l[k + 1].Gemella then ALinux := Copy(l, k, 2);
+      Delete(l, k, Length(ALinux));
+    end
+    else begin
+      v.Sicura := not v.Dubbio;
+      ALinux := [v];
+      { Stesso nome: di solito e' lui, gia' installato o dal suo sito. }
+      if v.Modo in [mWeb, mPresente, mUfficiale] then
+        for i := High(l) downto 0 do if Prodotto(l[i].Nome) = Prodotto(v.Nome) then Delete(l, i, 1);
+    end;
   end;
-  { Trovato quello per Linux: i nomi solo simili sono rumore. }
-  if ALinux <> nil then
-    for i := 0 to High(ATrovati) do
-      if ATrovati[i].Voto > 0 then begin SetLength(ATrovati, i); Break; end;
+  ALinux := Concat(ALinux, l);
+  { Trovato proprio lui per Linux: i nomi solo simili per Windows sono rumore. }
+  k := 3;
+  for v in ALinux do if v.Sicura or (Prodotto(v.Nome) = Prodotto(ANome)) then k := 0;
+  for i := 0 to High(ATrovati) do
+    if ATrovati[i].Voto > 0 then
+    begin
+      if i + k < Length(ATrovati) then SetLength(ATrovati, i + k);
+      Break;
+    end;
 end;
 
 function OrdineTrovati(const ANome: string; const ALinux: TVersioni; const ATrovati: TTrovati): TBoundArray;
 var q: string; g, i: Integer;
 
+  { Prima Linux, poi Windows. In cima a tutti chi si chiama proprio cosi': se
+    e' solo per Windows, l'utente cercava lui. }
   function Gruppo(I: Integer): Integer;
-  var n: string;
+  var i2: Integer;
   begin
-    if I >= 0 then n := ATrovati[I].Nome else n := ALinux[-1 - I].Nome;
+    if I >= 0 then
+    begin
+      if Prodotto(ATrovati[I].Nome) = q then Exit(0);
+      { Il soprannome, come "word": in cima solo se per Linux non c'e' lui. }
+      for i2 := 0 to High(ALinux) do if Gruppo(-1 - i2) = 0 then Exit(2);
+      Exit(IfThen(ATrovati[I].Voto = 0, 0, 2));
+    end;
     { Certi nomi veri stanno solo nell'Id: org.gimp.GIMP. }
-    if (I < 0) and not ALinux[-1 - I].Dubbio and
-      EndsText('.' + Trim(ANome), ALinux[-1 - I].Id) then n := ANome;
-    if Prodotto(n) = q then Result := 0
-    else if I < 0 then Result := IfThen(ALinux[-1 - I].Dubbio, 3, 1)
-    else Result := IfThen(ATrovati[I].Voto = 0, 2, 4);
+    with ALinux[-1 - I] do
+      Result := IfThen(Sicura or (Prodotto(Nome) = q) or EndsText('.' + Trim(ANome), Id), 0, 1);
   end;
 
 begin
   Result := nil;
   q := Prodotto(ANome);
-  for g := 0 to 4 do
+  for g := 0 to 2 do
   begin
-    for i := 0 to High(ALinux) do if Gruppo(-1 - i) = g then Insert(-1 - i, Result, Length(Result));
+    for i := 0 to High(ALinux) do
+      if not ALinux[i].Gemella and (Gruppo(-1 - i) = g) then Insert(-1 - i, Result, Length(Result));
     for i := 0 to High(ATrovati) do if Gruppo(i) = g then Insert(i, Result, Length(Result));
   end;
 end;

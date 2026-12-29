@@ -1,16 +1,16 @@
 # Travaso
 
-Travaso semplifica l'uso dei programmi Windows compatibili su Linux. Trascina un file `.exe` o un'AppImage per farlo analizzare e preparare. Travaso aggiunge al menu le applicazioni installate e può proporre la versione Linux di un programma quando la trova.
+Travaso semplifica l'uso dei programmi Windows compatibili su Linux. Trascina un file `.exe` o `.msi`, un'AppImage o un pacchetto `.deb` per farlo analizzare e preparare, oppure cerca un programma per nome. Travaso aggiunge al menu le applicazioni installate e propone la versione Linux di un programma, in Flatpak o `.deb`, quando la trova.
 
-Su macOS Travaso usa Wine per i programmi Windows compatibili. Il supporto alle AppImage riguarda Linux.
+Su macOS Travaso usa Wine per i programmi Windows compatibili. AppImage, `.deb` e Flatpak riguardano solo Linux.
 
 [Pagina del progetto](https://www.demicons.it/prodotti/travaso/) · [Download](https://ita.demicons.it/download-travaso/) · [Compilazione](BUILD.md)
 
 ## English
 
-Travaso helps you set up compatible Windows programs on Linux. Drop an `.exe` file or an AppImage onto Travaso to analyse and set it up. Installed applications are added to the Linux menu, and Travaso can suggest a native Linux version when it finds one.
+Travaso helps you set up compatible Windows programs on Linux. Drop an `.exe` or `.msi` file, an AppImage or a `.deb` package onto Travaso to analyse and set it up, or search for a program by name. Installed applications are added to the Linux menu, and Travaso suggests a native Linux version, as a Flatpak or `.deb`, when it finds one.
 
-On macOS, Travaso uses Wine for compatible Windows programs. AppImage support is available on Linux.
+On macOS, Travaso uses Wine for compatible Windows programs. AppImage, `.deb` and Flatpak support is Linux only.
 
 [Project page](https://www.demicons.it/en/prodotti/travaso/) · [Downloads](https://ita.demicons.it/download-travaso/?lang=en) · [Build instructions](BUILD.md)
 

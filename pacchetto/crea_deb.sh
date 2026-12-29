@@ -45,7 +45,7 @@ Maintainer: NC-DEMI
 Section: utils
 Priority: optional
 Installed-Size: $(du -sk "$R/usr" | cut -f1)
-Depends: $LIB, $WINE, cifs-utils, smbclient, libayatana-appindicator3-1, libnotify-bin, cabextract, p7zip-full, unzip, squashfs-tools, curl, libsqlite3-0, xdg-utils, desktop-file-utils, libglib2.0-bin, pkexec
+Depends: $LIB, $WINE, cifs-utils, smbclient, libayatana-appindicator3-1, libnotify-bin, cabextract, p7zip-full, unzip, squashfs-tools, python3, xz-utils, curl, libsqlite3-0, xdg-utils, desktop-file-utils, libglib2.0-bin, pkexec
 Recommends: libavcodec60 | libavcodec-extra60, libavformat60, libnotify-bin, fonts-liberation, gstreamer1.0-plugins-good
 Suggests: flatpak, wine
 Description: Windows programs and AppImages, made simple

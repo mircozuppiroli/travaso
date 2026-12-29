@@ -21,6 +21,9 @@ function StatoDesktop(const AId: string): Integer;
 { Chiede a ogni finestra del programma di chiudersi, come la sua X. Rende a
   quante l'ha chiesto. }
 function ChiediChiusura(const AId: string): Integer;
+{ Una finestra del programma, non l'avviso di errore di Wine, risponde se la si
+  chiama: chi e' andato in errore resta in memoria, ma non risponde piu'. }
+function FinestraRisponde(const AId: string): Boolean;
 
 var
   { Quante finestre ha contato l'ultima FinestraDi. }
@@ -201,6 +204,15 @@ end;
 
 {$ENDIF}
 
+{ Il debugger che Wine avvia quando un programma va in errore. }
+function DebuggerAcceso(const AId: string): Boolean;
+var p: Integer;
+begin
+  for p in Processi do
+    if (p > 1) and HaId(p, AId) and (Pos('winedbg', LowerCase(RigaComando(p))) > 0) then Exit(True);
+  Result := False;
+end;
+
 {$IFDEF LCLGtk3}
 
 function NessunErrore(D: PDisplay; E: PXErrorEvent): cint; cdecl;
@@ -210,10 +222,12 @@ end;
 
 { Nel desktop di Wine le finestre del programma stanno dentro quella di
   explorer.exe: si guarda se ce n'e' una vera. }
-function DentroDesktop(D: PDisplay; W: TWindow; const AExe: string; out ATitolo: string): TEsitoFinestra;
-var r, p: TWindow; f: PWindow; n, i: cuint; at: TXWindowAttributes; ch: TXClassHint; cls: string; t: PChar;
+function DentroDesktop(D: PDisplay; W: TWindow; const AId, AExe: string; out ATitolo: string): TEsitoFinestra;
+var r, p: TWindow; f: PWindow; n, i: cuint; at: TXWindowAttributes; ch: TXClassHint; cls: string; t: PChar; errore: Boolean; console: Integer;
 begin
   Result := efNessuna;
+  errore := False;
+  console := 0;
   ATitolo := '';
   f := nil; n := 0;
   if (XQueryTree(D, W, @r, @p, @f, @n) = 0) or (f = nil) then Exit;
@@ -232,12 +246,15 @@ begin
       if ch.res_class <> nil then XFree(ch.res_class);
     end;
     if (cls = '') or (cls = 'explorer.exe') or ((AExe <> '') and (cls <> LowerCase(AExe))) then Continue;
-    if cls = 'winedbg.exe' then begin Result := efErrore; Break; end;
+    if cls = 'winedbg.exe' then begin errore := True; Continue; end;
+    if cls = 'conhost.exe' then begin Inc(console); Continue; end;
     Result := efAperta;
     Inc(FinestreViste);
     t := nil;
     if (XFetchName(D, f[i], @t) <> 0) and (t <> nil) then begin ATitolo := t; XFree(t); end;
   end;
+  if errore or ((console > 0) and DebuggerAcceso(AId)) then Result := efErrore
+  else if console > 0 then begin Result := efAperta; Inc(FinestreViste, console); end;
   XFree(f);
 end;
 
@@ -247,9 +264,11 @@ var
   e: TEsitoFinestra; t: string;
   d: PDisplay; tipo: TAtom; fmt: cint; n, resto, k: culong; dati, dpid, nome: Pcuchar;
   aLista, aPid, aNome, aUtf: TAtom; w: TWindow; ch: TXClassHint; cls: string;
-  vecchio: TXErrorHandler;
+  vecchio: TXErrorHandler; errore: Boolean; console: Integer;
 begin
   Result := efNessuna;
+  errore := False;
+  console := 0;
   FinestreViste := 0;
   ATitolo := '';
   d := XOpenDisplay(nil);
@@ -286,12 +305,16 @@ begin
       end;
       if cls = 'explorer.exe' then
       begin
-        e := DentroDesktop(d, w, AExe, t);
-        if e = efErrore then Exit(e);
-        if e = efAperta then begin Result := e; ATitolo := t; end;
+        e := DentroDesktop(d, w, AId, AExe, t);
+        if e = efErrore then errore := True
+        else if e = efAperta then begin Result := e; ATitolo := t; end;
         Continue;
       end;
       if (AExe <> '') and (cls <> LowerCase(AExe)) then Continue;
+      if cls = 'winedbg.exe' then begin errore := True; Continue; end;
+      { Con l'errore Wine apre anche una console sua, "Wine Debugger", un attimo
+        prima dell'avviso: non e' una finestra del programma. Le altre console si'. }
+      if cls = 'conhost.exe' then begin Inc(console); Continue; end;
       nome := nil;
       if (XGetWindowProperty(d, w, aNome, 0, 256, 0, aUtf, @tipo, @fmt, @resto,
         @resto, @nome) = 0) and (nome <> nil) then
@@ -299,10 +322,11 @@ begin
         ATitolo := PChar(nome);
         XFree(nome);
       end;
-      if cls = 'winedbg.exe' then Exit(efErrore);
       Result := efAperta;
       Inc(FinestreViste);
     end;
+    if errore or ((console > 0) and DebuggerAcceso(AId)) then Result := efErrore
+    else if console > 0 then begin Result := efAperta; Inc(FinestreViste, console); end;
   finally
     if dati <> nil then XFree(dati);
     XSync(d, 0);
@@ -356,8 +380,87 @@ begin
     f := FinestreDi(d, AId);
     for i := 0 to High(f) do
       if f[i].Classe = 'explorer.exe' then
-        if DentroDesktop(d, f[i].W, '', t) <> efNessuna then Result := 2
+        if DentroDesktop(d, f[i].W, AId, '', t) <> efNessuna then Result := 2
         else if Result = 0 then Result := 1;
+  finally
+    XSync(d, 0);
+    XSetErrorHandler(vecchio);
+    XCloseDisplay(d);
+  end;
+end;
+
+function FinestraRisponde(const AId: string): Boolean;
+var d: PDisplay; vecchio: TXErrorHandler; f: TFinestre; i, giri: Integer; dentro: PWindow; r, p, radice: TWindow;
+  n, k: cuint; at: TXWindowAttributes; ch: TXClassHint; cls: string; e: TXEvent; aProto, aPing: TAtom; ora: clong; chiamate: array of TWindow; w: TWindow;
+
+  procedure Chiama(W: TWindow);
+  var e: TXEvent;
+  begin
+    FillChar(e, SizeOf(e), 0);
+    e.xclient._type := ClientMessage;
+    e.xclient.window := W;
+    e.xclient.message_type := aProto;
+    e.xclient.format := 32;
+    e.xclient.data.l[0] := aPing;
+    e.xclient.data.l[1] := ora;
+    e.xclient.data.l[2] := W;
+    XSendEvent(d, W, 0, NoEventMask, @e);
+    SetLength(chiamate, Length(chiamate) + 1);
+    chiamate[High(chiamate)] := W;
+  end;
+
+begin
+  Result := False;
+  chiamate := nil;
+  d := XOpenDisplay(nil);
+  if d = nil then Exit;
+  vecchio := XSetErrorHandler(@NessunErrore);
+  try
+    aProto := XInternAtom(d, 'WM_PROTOCOLS', 0);
+    aPing := XInternAtom(d, '_NET_WM_PING', 0);
+    ora := GetTickCount64 and $7FFFFFFF;
+    radice := XDefaultRootWindow(d);
+    { Chi risponde lo fa scrivendo alla finestra di fondo. }
+    XSelectInput(d, radice, SubstructureNotifyMask);
+    f := FinestreDi(d, AId);
+    for i := 0 to High(f) do
+      if (f[i].Classe = 'winedbg.exe') or (f[i].Classe = 'conhost.exe') then Continue
+      else if f[i].Classe <> 'explorer.exe' then Chiama(f[i].W)
+      else begin
+        dentro := nil; n := 0;
+        if (XQueryTree(d, f[i].W, @r, @p, @dentro, @n) = 0) or (dentro = nil) then Continue;
+        if n > 0 then
+          for k := 0 to n - 1 do
+          begin
+            if (XGetWindowAttributes(d, dentro[k], @at) = 0) or (at.map_state <> IsViewable) or
+              (at.width < 150) or (at.height < 60) then Continue;
+            cls := '';
+            FillChar(ch, SizeOf(ch), 0);
+            if XGetClassHint(d, dentro[k], @ch) <> 0 then
+            begin
+              cls := LowerCase(ch.res_class);
+              if ch.res_name <> nil then XFree(ch.res_name);
+              if ch.res_class <> nil then XFree(ch.res_class);
+            end;
+            if (cls <> '') and (cls <> 'explorer.exe') and (cls <> 'winedbg.exe') and
+              (cls <> 'conhost.exe') then Chiama(dentro[k]);
+          end;
+        XFree(dentro);
+      end;
+    for giri := 1 to 40 do
+    begin
+      XSync(d, 0);
+      while XPending(d) > 0 do
+      begin
+        XNextEvent(d, @e);
+        if (e._type = ClientMessage) and (e.xclient.message_type = aProto) and
+          (TAtom(e.xclient.data.l[0]) = aPing) and (e.xclient.data.l[1] = ora) then
+          { Le risposte agli altri si vedono anche da qui. }
+          for w in chiamate do
+            if w = TWindow(e.xclient.data.l[2]) then Exit(True);
+      end;
+      Sleep(50);
+    end;
   finally
     XSync(d, 0);
     XSetErrorHandler(vecchio);
@@ -428,9 +531,11 @@ function FinestraDi(const AId: string; out ATitolo: string;
     Result := v;
   end;
 
-var l: CFArrayRef; d: CFDictionaryRef; b: Pointer; r: CGRect; i: Integer; pid: Integer; n: string;
+var l: CFArrayRef; d: CFDictionaryRef; b: Pointer; r: CGRect; i: Integer; pid: Integer; n: string; errore: Boolean; console: Integer;
 begin
   Result := efNessuna;
+  errore := False;
+  console := 0;
   FinestreViste := 0;
   ATitolo := '';
   l := CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly or kCGWindowListExcludeDesktopElements, kCGNullWindowID);
@@ -448,10 +553,13 @@ begin
         ((r.size.width < 40) or (r.size.height < 20)) then Continue;
       n := LowerCase(NomeProcesso(pid));
       if (n = 'explorer.exe') or ((AExe <> '') and (n <> LowerCase(AExe))) then Continue;
-      if n = 'winedbg.exe' then Exit(efErrore);
+      if n = 'winedbg.exe' then begin errore := True; Continue; end;
+      if n = 'conhost.exe' then begin Inc(console); Continue; end;
       Result := efAperta;
       Inc(FinestreViste);
     end;
+    if errore or ((console > 0) and DebuggerAcceso(AId)) then Result := efErrore
+    else if console > 0 then begin Result := efAperta; Inc(FinestreViste, console); end;
   finally
     CFRelease(l);
   end;
@@ -473,6 +581,11 @@ end;
 function StatoDesktop(const AId: string): Integer;
 begin
   Result := 0;
+end;
+
+function FinestraRisponde(const AId: string): Boolean;
+begin
+  Result := False;
 end;
 
 function ChiediChiusura(const AId: string): Integer;

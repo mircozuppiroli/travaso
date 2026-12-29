@@ -11,7 +11,8 @@ interface
 type
   TModo = (mNessuno, mFlatpak, mWeb, mPacchetto,
     mPresente,             // gia' installato, fuori dai cataloghi
-    mUfficiale);           // solo sul sito di chi lo fa
+    mUfficiale,            // solo sul sito di chi lo fa
+    mFile);                // un .deb dell'utente: Url e' il file
   TVersione = record
     Modo: TModo;
     Id, Nome, Url: string; // Id: del Flatpak o del pacchetto
@@ -22,27 +23,52 @@ type
     Autori: Boolean;       // pubblicata dagli autori stessi
     Presente: string;      // file .desktop se e' gia' installata, o ''
     Frase: string;         // per l'utente
+    Versione: string;      // '' se il catalogo non la dice
+    Gemella: Boolean;      // lo stesso programma della riga prima, in deb
+    Sicura: Boolean;       // riconosciuto dal nome e dall'autore, non solo dal nome
+    Aggiorna: Boolean;     // mFile: c'e' gia', piu' vecchio
+    Tema: string;          // il nome della sua icona nel tema del sistema
+    UrlIcona: string;      // la sua icona nel catalogo della distribuzione
+    NomeIcona: string;     // o il suo nome nell'archivio delle icone...
+    Fonte: string;         // ...di questa parte del catalogo
   end;
   TVersioni = array of TVersione;
 
+  { L'indirizzo di una pagina, incollato al posto del nome. }
+  TIndirizzo = (inNo, inFlathub, inAppImageHub, inAltro);
+
+{ ACodice: l'Id del Flatpak, o l'indirizzo pulito della pagina di AppImageHub. }
+function Indirizzo(const S: string; out ACodice: string): TIndirizzo;
+{ Il programma con quell'Id nel catalogo di Flathub. }
+function FlatpakDi(const AId: string): TVersione;
 { Il nome ridotto all'osso, per i confronti. }
 function Prodotto(const S: string): string;
 function CercaVersione(const ANome, AAzienda, AFile: string): TVersione;
+{ Il programma di quel pacchetto, nel catalogo della distribuzione. }
+function CercaPacchetto(const AId: string): TVersione;
+{ Da dove arriva, per l'utente: "Per Linux, da Flathub (Flatpak)". }
+function Provenienza(const V: TVersione): string;
 { Con un pezzo del nome o parole come "foto": guarda anche le descrizioni, in
   italiano dove ci sono. I piu' adatti per primi. }
 function CercaPerParole(const S: string; AMax: Integer = 5): TVersioni;
+{ Le icone che mancano, dal catalogo della distribuzione: pochi KB, una volta sola. }
+procedure ScaricaIcone(var L: array of TVersione);
 { Le opzioni di flatpak: catalogo di sistema se c'e', se no dell'utente. }
 function Ambito: string;
 { Un programma che apre un sito in una finestra sua, o ''. }
 function BrowserApp: string;
 { Il file .desktop del sistema con quel nome, o ''. }
-function VoceSistema(const ANome: string): string;
+function VoceSistema(const ANome: string; ANoFlatpak: Boolean = False): string;
+{ Fra lo stesso programma in Flatpak e in deb, quale consigliare: 0, 1, o -1 se
+  non si sa. Quello che c'e' gia'; se no il piu' recente; a pari versione il deb,
+  che usa le librerie del sistema. }
+function Consigliata(const AFlatpak, ADeb: TVersione): Integer;
 { Toglie un pacchetto messo da Travaso. Vero se alla fine non c'e' piu'. }
 function TogliPacchetto(const AId: string): Boolean;
 
 implementation
 
-uses ulingua, Classes, SysUtils, Math, StrUtils, LazUTF8, zstream, Process, usistema;
+uses ulingua, Classes, SysUtils, Math, StrUtils, LazUTF8, zstream, Process, md5, usistema;
 
 type
   TNoto = record Nome, Id: string; end;
@@ -50,7 +76,8 @@ type
 
 const
   { Nomi che su Linux cambiano. Gli Id si cercano comunque nel catalogo. }
-  Noti: array[0..20] of TNoto = (
+  Noti: array[0..21] of TNoto = (
+    (Nome: 'code'; Id: 'com.visualstudio.code'),
     (Nome: 'mozillafirefox'; Id: 'org.mozilla.firefox'),
     (Nome: 'firefox'; Id: 'org.mozilla.firefox'),
     (Nome: 'mozillathunderbird'; Id: 'org.mozilla.thunderbird'),
@@ -73,11 +100,9 @@ const
     (Nome: 'anydesk'; Id: 'com.anydesk.Anydesk'),
     (Nome: 'spotify'; Id: 'com.spotify.Client'));
 
-  Siti: array[0..1] of TSito = (
+  Siti: array[0..0] of TSito = (
     (Nome: 'whatsapp'; Titolo: 'WhatsApp'; Url: 'https://web.whatsapp.com/';
-     Frase: 'Su Linux WhatsApp si usa online: te lo metto nel menu, con la sua finestra.'),
-    (Nome: 'capcut'; Titolo: 'CapCut'; Url: 'https://www.capcut.com/editor';
-     Frase: 'CapCut per Windows dà problemi su Linux: ti metto nel menu la versione online.'));
+     Frase: 'Su Linux WhatsApp si usa online: te lo metto nel menu, con la sua finestra.'));
 
   { La versione Linux esiste, ma ne' Flathub ne' la distribuzione la offrono.
     I cataloghi si guardano prima: se un giorno ci arrivano, vincono loro. }
@@ -205,13 +230,27 @@ begin
   else Result := LeggiGz(D + 'appstream.xml.gz');
 end;
 
-function VoceSistema(const ANome: string): string;
+{ I programmi piu' vecchi ce l'hanno con ".desktop" nel nome. }
+function IconaCatalogo(const ACat, AId: string): string;
+var g, e: string;
+begin
+  for g in SplitString('128x128|64x64', '|') do
+    for e in SplitString('.png|.desktop.png', '|') do
+    begin
+      Result := ACat + 'icons/' + g + '/' + AId + e;
+      if FileExists(Result) then Exit;
+    end;
+  Result := '';
+end;
+
+function VoceSistema(const ANome: string; ANoFlatpak: Boolean): string;
 var d, base: string;
 begin
   base := GetEnvironmentVariable('XDG_DATA_DIRS');
   if base = '' then base := '/usr/local/share:/usr/share';
   for d in SplitString(base, ':') do
   begin
+    if ANoFlatpak and (Pos('flatpak', d) > 0) then Continue;
     Result := IncludeTrailingPathDelimiter(d) + 'applications/' + ANome;
     if (d <> '') and FileExists(Result) then Exit;
   end;
@@ -323,8 +362,7 @@ begin
     v.Nome := Valore(b, 'name');
     v.Descr := Valore(b, 'summary');
     v.Autori := Pos('flathub::verification::verified">true', b) > 0;
-    if FileExists(cat + 'icons/128x128/' + id + '.png') then v.Icona := cat + 'icons/128x128/' + id + '.png'
-    else if FileExists(cat + 'icons/64x64/' + id + '.png') then v.Icona := cat + 'icons/64x64/' + id + '.png';
+    v.Icona := IconaCatalogo(cat, id);
     if v.Dubbio then AForse := v
     else begin ASicura := v; Exit; end;
   end;
@@ -364,7 +402,107 @@ begin
     Result := StringReplace(Copy(Result, 2, Length(Result) - 2), '''''', '''', [rfReplaceAll]);
 end;
 
-procedure CercaDistribuzione(const nome, az: string; var ASicura, AForse: TVersione);
+{ Il nome dell'icona nel tema, e dove sta quella del catalogo. }
+procedure DatiIcona(const B: string; const ACatalogo: RawByteString; var V: TVersione);
+var i, k: Integer; s, u, base: string;
+begin
+  V.Tema := '';
+  V.UrlIcona := '';
+  V.NomeIcona := '';
+  i := Pos(#10'Icon:'#10, B);
+  if i = 0 then Exit;
+  u := '';
+  for s in SplitString(Copy(B, i + 7, MaxInt), #10) do
+  begin
+    if (s = '') or not (s[1] in [' ', '-']) then Break;
+    if StartsStr('  stock: ', s) then V.Tema := Trim(Copy(s, 10, MaxInt))
+    else if StartsStr('  - name: ', s) and (V.NomeIcona = '') then V.NomeIcona := Trim(Copy(s, 11, MaxInt))
+    else if (Pos('- url: ', s) > 0) and (u = '') then u := Trim(Copy(s, Pos('- url: ', s) + 7, MaxInt));
+  end;
+  k := Pos(#10'MediaBaseUrl: ', Copy(ACatalogo, 1, 2000));
+  if (u = '') or (k = 0) then Exit;
+  base := Trim(Copy(ACatalogo, k + 15, PosEx(#10, ACatalogo, k + 1) - k - 15));
+  if StartsStr('https://', u) then V.UrlIcona := u
+  else if StartsStr('https://', base) then V.UrlIcona := base + '/' + u;
+end;
+
+{ L'archivio delle icone di una parte del catalogo, preso dallo stesso posto dei
+  programmi: qualche MB, una volta sola. L'impronta sta nell'elenco firmato che apt
+  ha gia' controllato. '' se non si riesce; si riprova il giorno dopo. }
+function ArchivioIcone(const AFonte: string): string;
+const Nome = 'dep11/icons-64x64.tar.gz';
+var n, posto, serie, parte, o, s, sha: string; k: Integer;
+begin
+  Result := '';
+  n := ExtractFileName(AFonte);
+  k := Pos('_dists_', n);
+  if k = 0 then Exit;
+  posto := Copy(n, 1, k - 1);
+  Delete(n, 1, k + 6);
+  serie := ExtractWord(1, n, ['_']);
+  parte := ExtractWord(2, n, ['_']);
+  sha := '';
+  for s in SplitString(LeggiTutto('/var/lib/apt/lists/' + posto + '_dists_' + serie + '_InRelease'), #10) do
+    if EndsStr(' ' + parte + '/' + Nome, s) and (Length(ExtractWord(1, s, [' '])) = 64) then sha := ExtractWord(1, s, [' ']);
+  if sha = '' then Exit;
+  Result := Cache + 'icone/' + sha + '.tar.gz';
+  if FileExists(Result) then Exit;
+  s := Cache + 'icone/' + sha + '.riprova';
+  if FileExists(s) and (Now - FileDateToDateTime(FileAge(s)) < 1) then Exit('');
+  RunCommand(Trova('curl'), ['-fsSL', '--max-time', '10', '--max-filesize', '30000000', '-o', Result + '.parziale',
+    'http://' + StringReplace(posto, '_', '/', [rfReplaceAll]) + '/dists/' + serie + '/' + parte + '/' + Nome], o);
+  if RunCommand(Trova('sha256sum'), [Result + '.parziale'], o) and StartsStr(sha + ' ', o) then
+    RenameFile(Result + '.parziale', Result)
+  else begin
+    DeleteFile(Result + '.parziale');
+    ScriviTutto(s, '');
+    Result := '';
+  end;
+end;
+
+procedure ScaricaIcone(var L: array of TVersione);
+var i: Integer; f, o, c, arch: string; a: TStringArray; b: RawByteString;
+begin
+  if Trova('curl') = '' then Exit;
+  a := ['-fsS', '--max-time', '5', '--max-filesize', '500000', '--parallel'];
+  c := Cache + 'icone/';
+  for i := 0 to High(L) do
+  begin
+    if (L[i].Icona <> '') or (L[i].UrlIcona = '') then Continue;
+    f := c + MD5Print(MD5String(L[i].UrlIcona)) + '.png';
+    if not FileExists(f) then a := Concat(a, ['-o', f, L[i].UrlIcona]);
+  end;
+  if Length(a) > 6 then
+  begin
+    ForceDirectories(c);
+    RunCommand(Trova('curl'), a, o);
+  end;
+  for i := 0 to High(L) do
+  begin
+    if (L[i].Icona <> '') or (L[i].UrlIcona = '') then Continue;
+    f := c + MD5Print(MD5String(L[i].UrlIcona)) + '.png';
+    if not FileExists(f) then Continue;
+    b := LeggiTutto(f);
+    { Scaricata a meta', o la pagina di un errore. }
+    if StartsStr(#137'PNG', b) and (Pos('IEND', b) > 0) then L[i].Icona := f else DeleteFile(f);
+  end;
+  for i := 0 to High(L) do
+  begin
+    if (L[i].Icona <> '') or (L[i].NomeIcona = '') or (Pos('/', L[i].NomeIcona) > 0) then Continue;
+    ForceDirectories(c);
+    f := c + L[i].NomeIcona;
+    if not FileExists(f) then
+    begin
+      arch := ArchivioIcone(L[i].Fonte);
+      if arch = '' then Continue;
+      RunCommand('tar', ['-xzf', arch, '-C', c, '--no-same-owner', '--', L[i].NomeIcona], o);
+    end;
+    if FileExists(f) then L[i].Icona := f;
+  end;
+end;
+
+{ Con APacchetto conta solo quello, non il nome. }
+procedure CercaDistribuzione(const nome, az: string; var ASicura, AForse: TVersione; const APacchetto: string = '');
 var f: TStringList; r: TSearchRec; d: string; t: RawByteString; i, k: Integer; b: string; v: TVersione;
 begin
   if (Trova('apt-get') = '') or (Trova('pkexec') = '') then Exit;
@@ -389,16 +527,19 @@ begin
         i := PosEx(#10'Type: desktop-app', t, k);
         v := Default(TVersione);
         v.Nome := ValoreC(b, 'Name');
-        if Prodotto(v.Nome) <> nome then Continue;
+        if (APacchetto = '') and (Prodotto(v.Nome) <> nome) then Continue;
         v.Modo := mPacchetto;
         v.Id := ValoreC(b, 'Package');
+        if (APacchetto <> '') and (v.Id <> APacchetto) then Continue;
         if v.Id = '' then Continue;
         v.Voce := ValoreC(b, 'ID');
         if not EndsStr('.desktop', v.Voce) then v.Voce := v.Voce + '.desktop';
         v.Descr := ValoreC(b, 'Summary');
         v.Autore := ValoreC(b, 'Developer');
         if v.Autore = '' then v.Autore := ValoreC(b, 'DeveloperName');
-        v.Dubbio := not StessiAutori(az, Azienda(v.Autore), v.Voce);
+        DatiIcona(b, t, v);
+        v.Fonte := d;
+        v.Dubbio := (APacchetto = '') and not StessiAutori(az, Azienda(v.Autore), v.Voce);
         if not v.Dubbio then begin ASicura := v; Exit; end;
         if AForse.Modo = mNessuno then AForse := v;
       end;
@@ -506,73 +647,219 @@ begin
 end;
 
 type
-  TVoto = record V: TVersione; P: Integer; end;
+  { V, e lo stesso programma in deb se V e' un Flatpak. }
+  TVoto = record V, Deb: TVersione; P: Integer; end;
   TVoti = array of TVoto;
 
-procedure Metti(var L: TVoti; const V: TVersione; P, AMax: Integer);
-var i: Integer; x: TVoto;
+procedure Metti(var L: TVoti; const X: TVoto; AMax: Integer);
+var i: Integer;
 begin
-  if P <= 0 then Exit;
-  for i := 0 to High(L) do                       // lo stesso in due cataloghi
-    if Prodotto(L[i].V.Nome) = Prodotto(V.Nome) then Exit;
-  if (Length(L) >= AMax) and (L[High(L)].P >= P) then Exit;
+  if X.P <= 0 then Exit;
+  for i := 0 to High(L) do                       // lo stesso in due parti del catalogo
+    if (L[i].V.Modo = X.V.Modo) and (SameText(L[i].V.Id, X.V.Id) or
+      { Su Flathub lo stesso nome puo' essere di due programmi: "Calculator". }
+      ((X.V.Modo <> mFlatpak) and (Prodotto(L[i].V.Nome) = Prodotto(X.V.Nome)))) then Exit;
+  if (Length(L) >= AMax) and (L[High(L)].P >= X.P) then Exit;
   if Length(L) < AMax then SetLength(L, Length(L) + 1);
-  x.V := V; x.P := P;
   i := High(L);
-  while (i > 0) and (L[i - 1].P < P) do begin L[i] := L[i - 1]; Dec(i); end;
-  L[i] := x;
+  while (i > 0) and (L[i - 1].P < X.P) do begin L[i] := L[i - 1]; Dec(i); end;
+  L[i] := X;
+end;
+
+{ Il programma di Flathub e quello in deb sono lo stesso? Il nome da solo non basta. }
+function StessoProgramma(const AFlat, ADeb: TVersione): Boolean;
+var f, d: string;
+
+  function Ultima(const S: string): string;
+  begin
+    Result := Prodotto(Copy(S, RPos('.', S) + 1, MaxInt));
+  end;
+
+begin
+  f := LowerCase(AFlat.Id);
+  d := LowerCase(ADeb.Voce);
+  if EndsStr('.desktop', d) then SetLength(d, Length(d) - 8);
+  if (f = '') or (d = '') then Exit(False);
+  if f = d then Exit(True);
+  if Prodotto(AFlat.Nome) <> Prodotto(ADeb.Nome) then Exit(False);
+  { Un Id intero diverso, come com.expidusos.calculator e org.gnome.Calculator, e'
+    un altro programma: li' contano solo gli autori. }
+  Result := ((Pos('.', d) = 0) and (Ultima(f) = Ultima(d))) or (Ultima(f) = Prodotto(ADeb.Id)) or
+    ((AFlat.Autore <> '') and (ADeb.Autore <> '') and StessiAutori(Azienda(AFlat.Autore), Azienda(ADeb.Autore), d));
+end;
+
+{ Da "4:23.08.5-0ubuntu4" a "23.08.5". }
+function VersioneCorta(const S: string): string;
+var i: Integer;
+begin
+  Result := S;
+  i := Pos(':', Result);
+  if i > 0 then Delete(Result, 1, i);
+  i := RPos('-', Result);
+  if i > 1 then SetLength(Result, i - 1);
+  i := PosSet(['+', '~'], Result);
+  if i > 1 then SetLength(Result, i - 1);
+  if Length(Result) > 12 then SetLength(Result, 12);
+end;
+
+{ I numeri uno per uno: 5.10 viene dopo 5.9, e 1.2 e' come 1.2.0. }
+function ConfrontaVersioni(const A, B: string): Integer;
+
+  function Prossimo(const S: string; var P: Integer): Int64;
+  begin
+    Result := 0;
+    while (P <= Length(S)) and not (S[P] in ['0'..'9']) do Inc(P);
+    while (P <= Length(S)) and (S[P] in ['0'..'9']) do
+    begin
+      Result := Result * 10 + Ord(S[P]) - Ord('0');
+      Inc(P);
+    end;
+  end;
+
+var i, j: Integer;
+begin
+  Result := 0;
+  i := 1;
+  j := 1;
+  while (Result = 0) and ((i <= Length(A)) or (j <= Length(B))) do
+    Result := CompareValue(Prossimo(A, i), Prossimo(B, j));
+end;
+
+function Consigliata(const AFlatpak, ADeb: TVersione): Integer;
+begin
+  if (AFlatpak.Presente <> '') <> (ADeb.Presente <> '') then Exit(Ord(ADeb.Presente <> ''));
+  if (AFlatpak.Versione = '') or (ADeb.Versione = '') then Exit(-1);
+  Result := Ord(ConfrontaVersioni(ADeb.Versione, AFlatpak.Versione) >= 0);
+end;
+
+procedure VersioniDeb(var L: TVersioni);
+var a: TStringArray; v: TVersione; o, s, id: string; i: Integer;
+begin
+  a := ['policy'];
+  for v in L do if v.Modo = mPacchetto then a := Concat(a, [v.Id]);
+  if (Length(a) = 1) or (Trova('apt-cache') = '') then Exit;
+  if not RunCommand('/usr/bin/env', Concat(['LC_ALL=C', 'apt-cache'], a), o) then Exit;
+  id := '';
+  for s in SplitString(o, #10) do
+    if (s <> '') and (s[1] <> ' ') then id := Copy(s, 1, Length(s) - 1)
+    else if StartsStr('  Candidate: ', s) and (Pos('(', s) = 0) then
+      for i := 0 to High(L) do
+        if (L[i].Modo = mPacchetto) and (L[i].Id = id) then L[i].Versione := VersioneCorta(Trim(Copy(s, 14, MaxInt)));
+end;
+
+function LeggiFlatpak(const B, ACat: string): TVersione;
+var k: Integer; it: string;
+begin
+  Result := Default(TVersione);
+  Result.Modo := mFlatpak;
+  Result.Nome := Valore(B, 'name');
+  Result.Id := Valore(B, 'id');
+  if EndsStr('.desktop', Result.Id) and (Pos('type="flatpak"', B) > 0) then
+  begin
+    k := PosEx('app/', B, Pos('type="flatpak"', B));
+    if k > 0 then Result.Id := Copy(B, k + 4, PosEx('/', B, k + 4) - k - 4);
+  end;
+  k := Pos('<developer', B);
+  if k > 0 then Result.Autore := Valore(Copy(B, k, 600), 'name');
+  if Result.Autore = '' then Result.Autore := Valore(B, 'developer_name');
+  Result.Descr := Valore(B, 'summary');
+  it := ValoreIn(B, 'summary', 'it');
+  if (it <> '') and not Inglese then Result.Descr := it;
+  Result.Autori := Pos('flathub::verification::verified">true', B) > 0;
+  Result.Icona := IconaCatalogo(ACat, Result.Id);
+  k := Pos('<release ', B);
+  if k > 0 then
+  begin
+    it := Copy(B, k, PosEx('>', B, k) - k);
+    k := Pos(' version="', it);
+    if k > 0 then Result.Versione := VersioneCorta(Copy(it, k + 10, PosEx('"', it, k + 10) - k - 10));
+  end;
+end;
+
+{ Lo stesso programma gia' installato dal sistema, ma fuori dal catalogo: per
+  esempio il Firefox di Mint. La voce di menu si chiama come l'Id di Flathub, o
+  come il suo ultimo pezzo, se e' anche il nome del programma. }
+function DebInstallato(const F: TVersione; out ADeb: TVersione): Boolean;
+var s, o, g: string;
+begin
+  Result := False;
+  s := Copy(F.Id, RPos('.', F.Id) + 1, MaxInt);
+  ADeb := F;
+  ADeb.Voce := F.Id + '.desktop';
+  g := VoceSistema(ADeb.Voce, True);
+  Result := g <> '';
+  if not Result then
+  begin
+    if (Length(s) < 3) or (Prodotto(F.Nome) <> Prodotto(s)) then Exit;
+    ADeb.Voce := LowerCase(s) + '.desktop';
+    g := VoceSistema(ADeb.Voce, True);
+    if g = '' then Exit;
+    for o in SplitString(LeggiTutto(g), #10) do
+      if StartsStr('Name=', o) then begin Result := ContainsText(o, s); Break; end;
+  end;
+  Result := Result and RunCommand('dpkg-query', ['-S', g], o) and (Pos(':', o) > 1);
+  if not Result then Exit;
+  ADeb.Modo := mPacchetto;
+  ADeb.Id := ExtractWord(1, o, [':', ',']);
+  ADeb.Presente := g;
+  ADeb.Versione := '';
+  ADeb.Autori := False;
 end;
 
 function CercaPerParole(const S: string; AMax: Integer): TVersioni;
-var l: TVoti; w: TStringArray; t: RawByteString; i, k, p: Integer; b, id, cat, breve, it, d: string;
-  v: TVersione; f: TStringList; r: TSearchRec;
+const Largo = 12;       // quanti se ne tengono per parte, prima di scegliere
+type
+  TPosto = record Id, Nome: string; Da, Quanto: Integer; end;
+var fl, db, l: TVoti; w: TStringArray; t, tf: RawByteString; i, k, n: Integer; b, cat, breve, it, d: string;
+  x: TVoto; deb: TVersione; f: TStringList; r: TSearchRec; tutti: array of TPosto; buono: Integer;
+
+  function Esatto(const V: TVersione): Integer;
+  begin
+    if Prodotto(V.Nome) = Prodotto(S) then Result := 100000 else Result := 0;
+  end;
+
 begin
-  Result := nil; l := nil;
+  Result := nil; fl := nil; db := nil; l := nil; tutti := nil; n := 0; tf := '';
   w := SplitString(Trim(Parole(S)), ' ');
   if (Length(w) = 0) or (Length(Trim(S)) < 2) then Exit;
   if Trova('flatpak') <> '' then
   begin
     cat := Catalogo(BaseSistema);
-    t := LeggiCatalogo(cat);
-    if t = '' then begin cat := Catalogo(BaseUtente); t := LeggiCatalogo(cat); end;
-    i := Pos('<component ', t);
+    tf := LeggiCatalogo(cat);
+    if tf = '' then begin cat := Catalogo(BaseUtente); tf := LeggiCatalogo(cat); end;
+    i := Pos('<component ', tf);
     while i > 0 do
     begin
-      k := PosEx('</component>', t, i);
+      k := PosEx('</component>', tf, i);
       if k = 0 then Break;
-      b := Copy(t, i, k - i);
-      i := PosEx('<component ', t, k);
+      b := Copy(tf, i, k - i);
+      if n = Length(tutti) then SetLength(tutti, n + 2000);
+      tutti[n].Da := i;
+      tutti[n].Quanto := k - i;
+      i := PosEx('<component ', tf, k);
       if Pos('type="desktop', Copy(b, 1, 60)) = 0 then Continue;
-      v := Default(TVersione);
-      v.Nome := Valore(b, 'name');
+      x := Default(TVoto);
+      x.V.Nome := Valore(b, 'name');
+      tutti[n].Id := LowerCase(Valore(b, 'id'));
+      tutti[n].Nome := Prodotto(x.V.Nome);
+      Inc(n);
       breve := Valore(b, 'summary');
       it := ValoreIn(b, 'summary', 'it');
       k := Pos('<keywords', b);
       d := '';
       if k > 0 then d := StringReplace(StringReplace(Copy(b, k, PosEx('</keywords>', b, k) - k),
         '<keyword>', ' ', [rfReplaceAll]), '</keyword>', ' ', [rfReplaceAll]);
-      p := Punti(w, ChangeFileExt(Valore(b, 'id') + IfThen(EndsStr('.desktop', Valore(b, 'id')), '', '.x'), ''), v.Nome, breve, it + ' ' + ValoreIn(b, 'name', 'it'), d,
+      x.P := Punti(w, ChangeFileExt(Valore(b, 'id') + IfThen(EndsStr('.desktop', Valore(b, 'id')), '', '.x'), ''), x.V.Nome, breve, it + ' ' + ValoreIn(b, 'name', 'it'), d,
         ValoreIn(b, 'description', 'it') + ' ' + Valore(b, 'p'));
-      if p = 0 then Continue;
-      v.Autori := Pos('flathub::verification::verified">true', b) > 0;
-      if v.Autori then Inc(p, 15);
-      if Prodotto(v.Nome) = Prodotto(S) then Inc(p, 100000);
-      id := Valore(b, 'id');
-      if EndsStr('.desktop', id) and (Pos('type="flatpak"', b) > 0) then
-      begin
-        k := PosEx('app/', b, Pos('type="flatpak"', b));
-        if k > 0 then id := Copy(b, k + 4, PosEx('/', b, k + 4) - k - 4);
-      end;
-      v.Modo := mFlatpak;
-      v.Id := id;
-      k := Pos('<developer', b);
-      if k > 0 then v.Autore := Valore(Copy(b, k, 600), 'name');
-      if v.Autore = '' then v.Autore := Valore(b, 'developer_name');
-      if (it <> '') and not Inglese then v.Descr := it else v.Descr := breve;
-      if FileExists(cat + 'icons/128x128/' + id + '.png') then v.Icona := cat + 'icons/128x128/' + id + '.png'
-      else if FileExists(cat + 'icons/64x64/' + id + '.png') then v.Icona := cat + 'icons/64x64/' + id + '.png';
-      Metti(l, v, p, AMax);
+      if x.P = 0 then Continue;
+      x.V := LeggiFlatpak(b, cat);
+      if x.V.Autori then Inc(x.P, 15);
+      { A parita', prima quello che c'e' gia' sul computer. }
+      if GiaPresente(x.V.Id, x.V.Nome, True) <> '' then Inc(x.P, 20);
+      Inc(x.P, Esatto(x.V));
+      Metti(fl, x, Largo);
     end;
+    SetLength(tutti, n);
   end;
   if (Trova('apt-get') <> '') and (Trova('pkexec') <> '') then
   begin
@@ -595,36 +882,184 @@ begin
           if k = 0 then k := Length(t) + 1;
           b := Copy(t, i, k - i);
           i := PosEx(#10'Type: desktop-app', t, k);
-          v := Default(TVersione);
-          v.Nome := ValoreC(b, 'Name');
+          x := Default(TVoto);
+          x.V.Modo := mPacchetto;
+          x.V.Id := ValoreC(b, 'Package');
+          if x.V.Id = '' then Continue;
+          x.V.Nome := ValoreC(b, 'Name');
+          x.V.Voce := ValoreC(b, 'ID');
+          if not EndsStr('.desktop', x.V.Voce) then x.V.Voce := x.V.Voce + '.desktop';
+          x.V.Autore := ValoreC(b, 'Developer');
+          if x.V.Autore = '' then x.V.Autore := ValoreC(b, 'DeveloperName');
           breve := ValoreC(b, 'Summary');
           it := ValoreC(b, 'Summary', 'it');
-          { Un punto in meno: se c'e' anche su Flathub, di solito e' piu' nuovo la'. }
-          v.Id := ValoreC(b, 'Package');
-          p := Punti(w, v.Id, v.Nome, breve, it, '', '') - 1;
-          if p <= 0 then Continue;
-          if Prodotto(v.Nome) = Prodotto(S) then Inc(p, 100000);
-          v.Modo := mPacchetto;
-          if v.Id = '' then Continue;
-          v.Voce := ValoreC(b, 'ID');
-          if not EndsStr('.desktop', v.Voce) then v.Voce := v.Voce + '.desktop';
-          v.Autore := ValoreC(b, 'Developer');
-          if v.Autore = '' then v.Autore := ValoreC(b, 'DeveloperName');
-          if (it <> '') and not Inglese then v.Descr := it else v.Descr := breve;
-          Metti(l, v, p, AMax);
+          if (it <> '') and not Inglese then x.V.Descr := it else x.V.Descr := breve;
+          { Lo stesso di uno gia' trovato su Flathub: sta nella sua riga. }
+          k := 0;
+          while (k <= High(fl)) and not StessoProgramma(fl[k].V, x.V) do Inc(k);
+          { Un punto in meno: a parita' viene prima Flathub, di solito piu' nuovo. }
+          x.P := Punti(w, x.V.Id, x.V.Nome, breve, it, '', '') - 1;
+          if (k > High(fl)) and (x.P <= 0) then Continue;
+          DatiIcona(b, t, x.V);
+          x.V.Fonte := d;
+          if k <= High(fl) then
+          begin
+            if fl[k].Deb.Modo = mNessuno then fl[k].Deb := x.V;
+            { La riga vale quanto la migliore delle due descrizioni. }
+            if x.P > 0 then fl[k].P := Max(fl[k].P, x.P + Esatto(x.V));
+            Continue;
+          end;
+          Inc(x.P, Esatto(x.V));
+          Metti(db, x, Largo);
         end;
       end;
     finally
       f.Free;
     end;
   end;
-  SetLength(Result, Length(l));
-  for i := 0 to High(l) do
+
+  { Un deb scelto puo' esserci anche su Flathub, dove pero' c'entrava meno. }
+  for i := 0 to Min(High(db), AMax - 1) do
+    for n := 0 to High(tutti) do
+      if (tutti[n].Nome = Prodotto(db[i].V.Nome)) or (tutti[n].Id = LowerCase(db[i].V.Voce)) or
+        (tutti[n].Id + '.desktop' = LowerCase(db[i].V.Voce)) then
+      begin
+        x := Default(TVoto);
+        x.V := LeggiFlatpak(Copy(tf, tutti[n].Da, tutti[n].Quanto), cat);
+        if not StessoProgramma(x.V, db[i].V) then Continue;
+        x.Deb := db[i].V;
+        x.P := db[i].P;
+        db[i] := x;
+        Break;
+      end;
+
+  for x in fl do Metti(l, x, 2 * Largo);
+  for x in db do Metti(l, x, 2 * Largo);
+  { Due posti per i deb che c'entrano davvero: quelli di Flathub sono molti di piu'. }
+  buono := 35 * 100 * Length(w) - 100;
+  for n := AMax to High(l) do
   begin
-    Result[i] := l[i].V;
-    if Result[i].Modo = mPacchetto then Result[i].Presente := VoceSistema(Result[i].Voce)
+    if ((l[n].V.Modo <> mPacchetto) and (l[n].Deb.Modo = mNessuno)) or (l[n].P < buono) then Continue;
+    k := 0;
+    for i := 0 to AMax - 1 do if (l[i].V.Modo = mPacchetto) or (l[i].Deb.Modo <> mNessuno) then Inc(k);
+    if k >= 2 then Break;
+    i := AMax - 1;
+    while (i > 0) and ((l[i].V.Modo = mPacchetto) or (l[i].Deb.Modo <> mNessuno)) do Dec(i);
+    if i = 0 then Break;                           // il primo non si tocca
+    for k := i to AMax - 2 do l[k] := l[k + 1];
+    l[AMax - 1] := l[n];
+  end;
+  if Length(l) > AMax then SetLength(l, AMax);
+
+  for x in l do
+  begin
+    Result := Concat(Result, [x.V]);
+    deb := x.Deb;
+    if (deb.Modo = mNessuno) and ((x.V.Modo <> mFlatpak) or not DebInstallato(x.V, deb)) then Continue;
+    Result := Concat(Result, [deb]);
+    Result[High(Result)].Gemella := True;
+    if Result[High(Result)].Icona = '' then Result[High(Result)].Icona := x.V.Icona;
+  end;
+  { Un deb messo accanto al suo Flatpak non serve anche da solo. }
+  for i := High(Result) downto 0 do
+    if (Result[i].Modo = mPacchetto) and not Result[i].Gemella then
+      for k := 0 to High(Result) do
+        if Result[k].Gemella and (Result[k].Id = Result[i].Id) then begin Delete(Result, i, 1); Break; end;
+  VersioniDeb(Result);
+  for i := 0 to High(Result) do
+  begin
+    if Result[i].Modo = mPacchetto then Result[i].Presente := VoceSistema(Result[i].Voce, True)
     else Result[i].Presente := GiaPresente(Result[i].Id, Result[i].Nome, True);
     Result[i].Dubbio := True;            // l'utente sceglie leggendo la descrizione
+    { Le due versioni hanno la stessa voce di menu: di chi e', lo dice la cartella. }
+    if not Result[i].Gemella then Continue;
+    if Pos('/flatpak/', Result[i - 1].Presente) = 0 then Result[i - 1].Presente := '';
+  end;
+end;
+
+function Indirizzo(const S: string; out ACodice: string): TIndirizzo;
+var t, sito, id: string; w: TStringArray; c: Char; i: Integer;
+begin
+  Result := inNo;
+  ACodice := '';
+  t := Trim(S);
+  if StartsText('https://', t) then Delete(t, 1, 8)
+  else if StartsText('http://', t) then Delete(t, 1, 7)
+  else if not StartsText('flathub.org/', t) and not StartsText('www.appimagehub.com/', t) and
+    not StartsText('appimagehub.com/', t) then Exit;
+  Result := inAltro;
+  i := PosSet(['?', '#'], t);
+  if i > 0 then SetLength(t, i - 1);
+  w := SplitString(t, '/');
+  while (Length(w) > 1) and (w[High(w)] = '') do SetLength(w, Length(w) - 1);
+  sito := LowerCase(w[0]);
+  if StartsStr('www.', sito) then Delete(sito, 1, 4);
+  if sito = 'flathub.org' then
+  begin
+    { flathub.org/it/apps/ID, flathub.org/apps/ID, e la vecchia apps/details/ID. }
+    i := 1;
+    if (Length(w) > 3) and (w[1] <> 'apps') then i := 2;
+    if (Length(w) < i + 2) or (w[i] <> 'apps') then Exit;
+    Inc(i);
+    if (w[i] = 'details') and (Length(w) > i + 1) then Inc(i);
+    id := w[i];
+    if (Length(SplitString(id, '.')) < 3) or (Length(id) > 255) or (id[1] in ['-', '.']) then Exit;
+    for c in id do if not (c in ['a'..'z', 'A'..'Z', '0'..'9', '.', '_', '-']) then Exit;
+    ACodice := id;
+    Exit(inFlathub);
+  end;
+  if (sito = 'appimagehub.com') and (Length(w) > 2) and (w[1] = 'p') and (w[2] <> '') then
+  begin
+    for c in w[2] do if not (c in ['0'..'9']) then Exit;
+    ACodice := 'https://www.appimagehub.com/p/' + w[2];
+    Exit(inAppImageHub);
+  end;
+end;
+
+function FlatpakDi(const AId: string): TVersione;
+var t: RawByteString; cat: string; i, k: Integer;
+begin
+  Result := Default(TVersione);
+  if (AId = '') or (Trova('flatpak') = '') then Exit;
+  Result.Modo := mFlatpak;
+  Result.Id := AId;
+  for cat in SplitString(Catalogo(BaseSistema) + '|' + Catalogo(BaseUtente), '|') do
+  begin
+    t := LeggiCatalogo(cat);
+    i := Pos('app/' + AId + '/', t);
+    if i = 0 then Continue;
+    k := PosEx('</component>', t, i);
+    i := RPosEx('<component ', t, i);
+    if (i = 0) or (k = 0) then Continue;
+    Result := LeggiFlatpak(Copy(t, i, k - i), cat);
+    Result.Id := AId;
+    Break;
+  end;
+  { Il catalogo sul disco puo' mancare o essere vecchio: l'Id basta per installare. }
+  if Result.Nome = '' then Result.Nome := Copy(AId, RPos('.', AId) + 1, MaxInt);
+  Result.Presente := GiaPresente(AId, Result.Nome, True);
+  Result.Dubbio := True;       // cosi' si legge la descrizione
+end;
+
+function CercaPacchetto(const AId: string): TVersione;
+var forse: TVersione;
+begin
+  Result := Default(TVersione);
+  forse := Default(TVersione);
+  if AId = '' then Exit;
+  CercaDistribuzione('', '', Result, forse, AId);
+  if Result.Modo <> mNessuno then Result.Presente := VoceSistema(Result.Voce);
+end;
+
+function Provenienza(const V: TVersione): string;
+begin
+  case V.Modo of
+    mWeb: Result := Tr('Online, con la sua finestra');
+    mFlatpak: Result := Tr('Per Linux, da Flathub (Flatpak)');
+    mPacchetto: Result := Format(Tr('Per Linux, dal catalogo di %s (deb)'), [NomeDistro]);
+    mFile: Result := Tr('Per Linux, da un file .deb');
+  else
+    Result := Tr('Per Linux');
   end;
 end;
 

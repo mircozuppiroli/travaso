@@ -11,7 +11,7 @@ uses ulingua, Classes, SysUtils, ufinestre;
 const
   { Il numero di versione: si cambia qui e nei due progetti (.lpi), e gli script 0_
     si fermano se non coincidono. }
-  VersioneTravaso = '0.9.0.2';
+  VersioneTravaso = '0.9.0.3';
 
 type
   TProgramma = record
@@ -29,6 +29,8 @@ type
   TProgrammi = array of TProgramma;
 
 function Trova(const N: string): string;
+{ Il nome del sistema come lo dice la gente: Mint, Ubuntu, Debian. }
+function NomeDistro: string;
 { Il Wine di Travaso: scaricato da WineHQ, sta nella cartella dell'utente e non
   tocca quello del sistema. Le versioni cambiano solo aggiornando Travaso.
   Ovunque, AVer = '' vuol dire il Wine del sistema. }
@@ -44,6 +46,18 @@ type
 
 const
   WinePrincipale = '11.0';
+  { I giochi, solo su Linux: GE-Proton dentro umu-launcher e il suo ambiente di
+    Steam. Tre pezzi a versione fissa, presi dai siti di chi li fa. Per il resto
+    di Travaso e' una versione di Wine come le altre: vedi PrendiProton. }
+  WineGiochi = 'GE-Proton11-19';
+  ProtonUrl = 'https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-19/GE-Proton11-19-x86_64.tar.gz';
+  ProtonImpronta = '84f8a906b3bf0597489050ddc709f205ba13668debeb412e26c921675b877f9f';
+  UmuUrl = 'https://github.com/Open-Wine-Components/umu-launcher/releases/download/1.4.4/umu-launcher-1.4.4-zipapp.tar';
+  UmuImpronta = 'eb590691841f7fad3fc3ad8fd5db4ccb87849fe7948e62b28ece7a4ee48cc851';
+  SteamVersione = '4.0.20261209.273066';
+  SteamUrl = 'https://repo.steampowered.com/steamrt4/images/' + SteamVersione + '/SteamLinuxRuntime_4.tar.xz';
+  SteamImpronta = '137c4bbb3527de425518e404b9b188c88f07886fecc29504134f29e7f28ee0ef';
+  GiochiByte = 599002993 + 430080 + 175324116;
   {$IFDEF DARWIN}
   { WineHQ rimanda a queste per il Mac. Un solo pezzo, con dentro anche .NET. }
   WineRimedio = '11.23';
@@ -81,6 +95,9 @@ function WineAdatto: Boolean;                   // questo computer puo' usare il
 function TrovaWine(const AVer: string = ''): string;
 function LibrerieWine(ABit: Integer; const AVer: string = ''): string;   // cartella delle librerie, o ''
 function MonoDiSistema(const AVer: string = ''): Boolean;
+{ Questo computer puo' usare Proton: serve python3, e il permesso di creare una
+  "scatola", che certi Linux tolgono ai programmi normali. }
+function ProtonAdatto: Boolean;
 { Nella scheda di un programma il Wine del sistema si chiama "sistema". }
 function VersioneScritta(const AVer: string): string;
 function VersioneLetta(const S: string): string;
@@ -109,10 +126,18 @@ procedure ScriviIniIn(const F, S, K, V: string);
 
 { Chiude i programmi avviati con quel TRAVASO_ID, non i servizi di Wine. }
 procedure ChiudiProgramma(const AId: string);
+function DiUmu(const ARiga: string): Boolean;
 { Un programma Windows ha il suo .exe in corso o una finestra, anche vuota. }
 function InCorso(const P: TProgramma): Boolean;
 { L'ultimo elenco di ricette scaricato. }
 function FileRicette: string;
+function FileDaProvare: string;
+function FileRicetteMie: string;
+{ Il testo di quel file, '' se non c'e'. }
+function MieRicette: string;
+{ Il permesso di cercare sul web: 'si', 'no' o, se non si e' ancora chiesto, ''. }
+function CercaSulWeb: string;
+procedure MettiCercaSulWeb(const S: string);
 procedure CaricaRicette;
 { Dopo una chiusura restano pezzi senza finestre, o la finestra a parte vuota:
   non c'e' piu' niente da salvare. }
@@ -229,6 +254,19 @@ begin
   {$ENDIF}
 end;
 
+function ProtonAdatto: Boolean;
+{$IFDEF LINUX}
+var o: AnsiString;
+begin
+  Result := WineAdatto and (Trova('python3') <> '') and (Trova('xz') <> '') and
+    RunCommand('/bin/sh', ['-c', 'python3 -c "import sys; sys.exit(sys.version_info < (3, 10))" && unshare -Ur true 2>/dev/null'], o);
+end;
+{$ELSE}
+begin
+  Result := False;
+end;
+{$ENDIF}
+
 function VersioneScritta(const AVer: string): string;
 begin
   Result := IfThen(AVer = '', 'sistema', AVer);
@@ -273,7 +311,7 @@ begin
   if ABit = 32 then c := 'i386-windows/' else c := 'x86_64-windows/';
   if AVer <> '' then
   begin
-    Result := CartellaWine + AVer + '/lib/wine/' + c;
+    Result := CartellaWine + AVer + IfThen(AVer = WineGiochi, '/proton/files') + '/lib/wine/' + c;
     if not FileExists(Result + 'kernel32.dll') then Result := '';
     Exit;
   end;
@@ -295,6 +333,7 @@ end;
 
 function MonoDiSistema(const AVer: string): Boolean;
 begin
+  if AVer = WineGiochi then Exit(True);        // Proton ha gia' il suo
   {$IFDEF DARWIN}
   if DirectoryExists(ExpandFileName(LibrerieWine(64, AVer) + '../../../share/wine/mono')) then Exit(True);
   {$ENDIF}
@@ -310,6 +349,25 @@ begin
   if Result = '' then Result := GetEnvironmentVariable('HOME') + '/.local/share';
   Result := Result + '/';
 end;
+
+function NomeDistro: string;
+{$IFDEF DARWIN}
+begin
+  Result := 'Mac';
+end;
+{$ELSE}
+var s, f: string;
+begin
+  Result := '';
+  f := GetEnvironmentVariable('TRAVASO_SISTEMA');      // per le prove
+  if f = '' then f := '/etc/os-release';
+  for s in SplitString(LeggiTutto(f), #10) do
+    if StartsStr('NAME=', s) then Result := Trim(StringReplace(Copy(s, 6, 80), '"', '', [rfReplaceAll]));
+  if StartsStr('Linux ', Result) then Delete(Result, 1, 6);
+  Result := StringReplace(StringReplace(Result, ' GNU/Linux', '', []), ' Linux', '', []);
+  if Result = '' then Result := 'Linux';
+end;
+{$ENDIF}
 
 function Cache: string;
 begin
@@ -408,7 +466,7 @@ end;
 {$ENDIF}
 
 procedure ChiudiProgramma(const AId: string);
-const Servizi: array[0..9] of string = ('wineserver', 'services.exe', 'explorer.exe',
+const Servizi: array[0..11] of string = ('lsass.exe', 'tabtip.exe', 'wineserver', 'services.exe', 'explorer.exe',
   'winedevice.exe', 'plugplay.exe', 'svchost.exe', 'rpcss.exe', 'conhost.exe', 'start.exe', 'taskkill.exe');
 var pid, giro: Integer; n, x: string; servizio: Boolean;
 begin
@@ -432,10 +490,21 @@ begin
       n := NomeProcesso(pid);
       servizio := False;
       for x in Servizi do if StartsStr(x, n) then servizio := True;
+      { La "scatola" di umu si chiude da sola, e puo' tenere i servizi di un altro gioco. }
+      if not servizio and DiUmu(LowerCase(StringReplace(RigaComando(pid), '\', '/', [rfReplaceAll]))) then servizio := True;
       if not servizio then fpKill(pid, SIGKILL);
     end;
     Sleep(200);
   end;
+end;
+
+{ Un pezzo di umu-launcher: sulla sua riga ha il nome del gioco, ma resta finche'
+  e' aperto l'ultimo programma. ARiga e' minuscola e con le barre di Linux. }
+function DiUmu(const ARiga: string): Boolean;
+begin
+  Result := Pos('/umu-run ', ARiga) + Pos('srt-bwrap ', ARiga) + Pos('/pv-adverb ', ARiga) +
+    Pos('/proton/proton ', ARiga) + Pos('/umu.exe ', ARiga) + Pos('/umu/steamrt4/', ARiga) +
+    Pos('/xalia/xalia.exe', ARiga) > 0;
 end;
 
 function PezziAccesi(const P: TProgramma; ASoloLui: Boolean = False): TProcessi;
@@ -451,7 +520,7 @@ begin
     r := LowerCase(StringReplace(RigaComando(pid), '\', '/', [rfReplaceAll]));
     { Quello che ha aperto lui ma non e' suo (il browser, per un link) no, e
       nemmeno i pezzi di Wine. }
-    if (Pos('.exe', r) = 0) or (Pos(':/windows/', r) = 2) then Continue;
+    if (Pos('.exe', r) = 0) or (Pos(':/windows/', r) = 2) or DiUmu(r) then Continue;
     { I pezzi di servizio dei programmi fatti come Chrome (--type=...) possono
       restare quando il programma non c'e' piu'. }
     if ASoloLui and ((exe = '') or (Pos(exe, r) = 0) or (Pos(' --type=', r) > 0)) then Continue;
@@ -465,10 +534,43 @@ begin
   Result := Dati + 'travaso/ricette.txt';
 end;
 
+function FileDaProvare: string;
+begin
+  Result := Dati + 'travaso/da-provare.txt';
+end;
+
+function FileRicetteMie: string;
+begin
+  Result := Dati + 'travaso/ricette-mie.txt';
+end;
+
+function MieRicette: string;
+begin
+  Result := '';
+  if FileExists(FileRicetteMie) then Result := LeggiTutto(FileRicetteMie);
+end;
+
+function CercaSulWeb: string;
+begin
+  Result := LeggiIni(Dati + 'travaso/travaso.ini', 'travaso', 'web');
+end;
+
+procedure MettiCercaSulWeb(const S: string);
+begin
+  ScriviIniIn(Dati + 'travaso/travaso.ini', 'travaso', 'web', S);
+end;
+
 procedure CaricaRicette;
 var s: string;
+
+  function Se(const F: string): string;
+  begin
+    Result := '';
+    if FileExists(F) then Result := LeggiTutto(F);
+  end;
+
 begin
-  if FileExists(FileRicette) then UsaElenco(LeggiTutto(FileRicette), s);
+  UsaElenco(Se(FileRicette), s, Se(FileDaProvare), MieRicette);
 end;
 
 function InCorso(const P: TProgramma): Boolean;
@@ -821,7 +923,7 @@ begin
     { Gli installatori presi dal catalogo. }
     (su = Cache + 'scaricati/') or ((su = Cache) and (n = 'scaricati')) or
     { L'ambiente di un solo programma, e la copia che contiene. }
-    (StartsStr(CartellaSchede, su) and (((n = 'ambiente') and
+    (StartsStr(CartellaSchede, su) and ((((n = 'ambiente') or (n = 'ambiente.prima')) and
       (WordCount(Copy(su, Length(CartellaSchede) + 1, MaxInt), ['/']) = 1)) or
       (EndsStr('/ambiente/drive_c/Travaso/', su) and
       (WordCount(Copy(su, Length(CartellaSchede) + 1, MaxInt), ['/']) = 4)))));

@@ -8,7 +8,7 @@ interface
 uses
   ulingua, Classes, SysUtils, StrUtils, Math, Forms, Controls, Graphics, Dialogs, StdCtrls, ExtCtrls,
   ComCtrls, Menus, Process, LCLIntf, LCLType, uanalisi, uprogrammi, umotore, usistema, ufinestre,
-  uappimage, ulinux, usaluto, uwinget{$IFDEF DARWIN}, umac{$ELSE}, usfondo, urete{$ENDIF};
+  uappimage, ulinux, usaluto, uwinget{$IFDEF DARWIN}, umac{$ELSE}, upacchetti, usfondo, urete{$ENDIF};
 
 type
   TLavoro = class(TThread)
@@ -23,7 +23,9 @@ type
   TRicerca = class(TThread)
   private
     FFatti, FTotale: Int64;
+    Generiche: Boolean;
     procedure MostraAvanti;
+    procedure MettiIcone;
     function Avanza(AFatti, ATotale: Int64): Boolean;
   protected
     procedure Execute; override;
@@ -78,9 +80,12 @@ type
     FLavoro: TLavoro;
     FFinito: Boolean;
     FAvviso: string;
+    FNotizia: string;          // un avviso che non e' un errore: non va in rosso
+    FAttesa: TDateTime;        // aperta la pagina di un'AppImage: la si aspetta in Scaricati
+    FPrimaCercato: Integer;    // quanto era lungo il testo in Cerca
     FElenco: TProgrammi;
     FLargo: Integer;
-    FDomanda: string;
+    FDomanda, FDomandaSi, FDomandaNo: string;
     FRisposta: Boolean;
     FLinux: TVersione;
     btnAltra: TButton;       // chi vuole comunque la versione Windows
@@ -90,6 +95,7 @@ type
     btnInstallate, btnMenu, btnChiudi: TButton;
     mnu: TPopupMenu;
     miDiretti: TMenuItem;
+    miWeb: TMenuItem;
     FVediPassi: Boolean;
     {$IFDEF DARWIN}
     FSfondo: Pointer;        // la vista che fa da sfondo alla barra
@@ -123,7 +129,7 @@ type
     FScelta: Integer;        // -1 = non ha ancora risposto
     tmApre: TTimer;
     FApreId, FApre: string;  // il programma che si sta aprendo
-    FApreGiri: Integer;
+    FApreGiri, FApreErrori: Integer;
     FApreCome: (acWindows, acAppImage, acLinux);
     FRicerca: TRicerca;
     FTrovati: TTrovati;
@@ -166,6 +172,7 @@ type
     procedure Sposta(Sender: TObject; Shift: TShiftState; X, Y: Integer);
     procedure Trascinabile(const A: array of TControl);
     procedure ValutaClick(Sender: TObject);
+    procedure CartellaClick(Sender: TObject);
     procedure SintomoClick(Sender: TObject);
     function Meglio: TMeglio;
     procedure MostraMeglio;
@@ -177,6 +184,8 @@ type
     procedure ChiudiClick(I: Integer);
     procedure RicetteArrivate(Sender: TObject);
     procedure CercaClick(Sender: TObject);
+    procedure CercaDopo(Data: PtrInt);
+    procedure Scegli(I: Integer);
     procedure CercaTasto(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure CercaCambia(Sender: TObject);
     procedure Avvia(ACosa: TCosa);
@@ -190,6 +199,7 @@ type
     function Tasto(ARiga: TPanel; const S: string; ADestra, ATag: Integer; AClic: TNotifyEvent;
       ALargo: Integer = 100): TButton;
     procedure DirettiClick(Sender: TObject);
+    procedure WebClick(Sender: TObject);
     procedure AltraClick(Sender: TObject);
     procedure Presenta;
     procedure Casa;
@@ -205,7 +215,7 @@ type
     procedure Cambiato;
     procedure Ridisegna;
     procedure Finito(Sender: TObject);
-    function Chiedi(const S: string): Boolean;
+    function Chiedi(const S, ASi, ANo: string): Boolean;
     procedure ChiediOra;
     {$IFNDEF DARWIN}
     function ChiediRete(var D: TDatiRete): Boolean;
@@ -344,7 +354,7 @@ const
 
 function Invito: string;
 begin
-  Result := {$IFDEF DARWIN}Tr('Trascina qui un programma Windows'){$ELSE}Tr('Trascina qui un programma Windows o un''AppImage'){$ENDIF};
+  Result := {$IFDEF DARWIN}Tr('Trascina qui un programma Windows'){$ELSE}Tr('Trascina qui un programma Windows, un''AppImage o un .deb'){$ENDIF};
 end;
 
 { Il riquadro cresce se l'invito non ci sta, e con lui tutta la finestra: la
@@ -390,6 +400,8 @@ const
 var i: Integer; l, v: TMenuItem; s: string;
 begin
   edCerca.TextHint := Tr('Cerca un programma');
+  edCerca.Hint := {$IFDEF DARWIN}''{$ELSE}Tr('Scrivi un nome, o incolla l''indirizzo della pagina di Flathub o AppImageHub'){$ENDIF};
+  edCerca.ShowHint := edCerca.Hint <> '';
   btnInstallate.Caption := Tr('Installate');
   btnMenu.Hint := Tr('Opzioni');
   pbInvito.Hint := Tr('Trascina qui un programma, o fai clic');
@@ -400,7 +412,7 @@ begin
   btnAltro.Caption := Tr('Indietro');
   lblDettagli.Caption := Tr('Dettagli');
   dlgApri.Title := Tr('Scegli il programma');
-  dlgApri.Filter := Tr('Programmi') + '|*.exe;*.EXE;*.msi;*.MSI;*.msix;*.msixbundle;*.appx;*.AppImage;*.appimage|' +
+  dlgApri.Filter := Tr('Programmi') + '|*.exe;*.EXE;*.msi;*.MSI;*.msix;*.msixbundle;*.appx;*.AppImage;*.appimage' + {$IFNDEF DARWIN}';*.deb;*.rpm' +{$ENDIF} '|' +
     Tr('Tutti i file') + '|*';
   for i := 0 to High(Sintomi) do mnuSintomi.Items[i].Caption := Tr(Sintomi[i]);
   FreeAndNil(mnu);
@@ -420,6 +432,7 @@ begin
   btnChiudi.Hint := Tr('Chiudi: Travaso resta vicino all''orologio');
   miDiretti := Voce(Tr('Apri i file .exe anche dal terminale (chiede la password)'), @DirettiClick);
   miAvvio := Voce(Tr('Avvia Travaso insieme al computer'), @AvvioClick);
+  miWeb := Voce(Tr('Cerca le soluzioni anche sul web (manda solo il nome del programma)'), @WebClick);
   {$ENDIF}
   { In tutte e due le lingue: la cerca chi non capisce quella in uso. }
   l := Voce('Lingua / Language', nil);
@@ -769,6 +782,11 @@ procedure TfMain.MenuClick(Sender: TObject);
 var p: TPoint;
 begin
   if miDiretti <> nil then miDiretti.Checked := ExeDiretti;
+  if miWeb <> nil then
+  begin
+    miWeb.Visible := RicercaWeb;
+    miWeb.Checked := CercaSulWeb = 'si';
+  end;
   {$IFNDEF DARWIN}
   miAvvio.Checked := AvvioColComputer;
   {$ELSE}
@@ -1049,6 +1067,14 @@ begin
   FArrivati.Add(AFile);
   while FArrivati.Count > 3 do FArrivati.Delete(0);
   RifaiBarra;
+  { L'ha appena presa dalla pagina aperta da Travaso: si presenta da sola. }
+  if (Now - FAttesa < 0.5 / 24) and SameText(ExtractFileExt(AFile), '.appimage') and
+    (FLavoro = nil) and (FRicerca = nil) and Enabled and pnlCasa.Visible then
+  begin
+    FAttesa := 0;
+    PreparaArrivato(AFile);
+    Exit;
+  end;
   Avvisa(Tr('È arrivato un programma'), ExtractFileName(AFile), Tr('Prepara con Travaso'), AFile, @PreparaArrivato);
 end;
 
@@ -1106,6 +1132,11 @@ begin
   MettiExeDiretti(not ExeDiretti);
 end;
 
+procedure TfMain.WebClick(Sender: TObject);
+begin
+  MettiCercaSulWeb(IfThen(CercaSulWeb = 'si', 'no', 'si'));
+end;
+
 procedure TfMain.AltoElenco(H: Integer);
 begin
   FAltoElenco := H;
@@ -1115,6 +1146,7 @@ end;
 procedure TElencoRicette.Execute;
 begin
   ScaricaElenco(FileRicette);
+  ScaricaElenco(FileDaProvare);
 end;
 
 procedure TfMain.SvuotaElenco;
@@ -1185,7 +1217,7 @@ end;
 
 { Torna alla barra a riposo e rilegge l'elenco. }
 procedure TfMain.Casa;
-var i: Integer; r: TPanel; n: string; windows: Boolean;
+var i, x: Integer; r: TPanel; n: string; windows, cartella: Boolean; b: TButton;
 begin
   Libera;
   FScheda := Default(TScheda);
@@ -1207,15 +1239,29 @@ begin
     if not FElenco[i].Completo then n := Tr('Non completato')
     else if FElenco[i].AppImage then n := 'AppImage'
     else if FElenco[i].Sito then n := 'Online'
-    else if (FElenco[i].Flatpak <> '') or (FElenco[i].Pacchetto <> '') then n := 'Linux'
+    else if FElenco[i].Flatpak <> '' then n := 'Linux · Flatpak'
+    else if FElenco[i].Pacchetto <> '' then n := 'Linux · deb'
     else n := 'Windows';
     windows := n = 'Windows';
-    r := Riga(i, FElenco[i].Nome, n, FElenco[i].Icona, 460);
+    { I programmi Linux dei pacchetti e i siti non hanno una cartella loro. }
+    cartella := FElenco[i].Completo and (FElenco[i].Exe <> '') and (windows or FElenco[i].AppImage);
+    if cartella then x := 552 else x := 460;
+    r := Riga(i, FElenco[i].Nome, n, FElenco[i].Icona, x);
     if FElenco[i].Completo then n := Tr('Apri') else n := Tr('Riprova');
     FApri[i] := Tasto(r, n, 212, i, @ApriClick);
+    { Un pacchetto senza voce di menu non ha niente da aprire. }
+    if FElenco[i].Completo and (FElenco[i].Pacchetto <> '') then
+      FApri[i].Visible := FileExists(FElenco[i].Dir + '/avvia.sh');
     Tasto(r, Tr('Disinstalla'), 104, i, @RimuoviClick);
     if SenzaVoce(FElenco[i]) then Tasto(r, Tr('Rimetti nel menu'), 400, i, @RimettiClick, 180)
     else if windows then FValuta[i] := Tasto(r, Tr('Valuta Malfunzionamenti'), 400, i, @ValutaClick, 180);
+    if cartella then
+    begin
+      if windows or SenzaVoce(FElenco[i]) then x := 492 else x := 304;
+      b := Tasto(r, Tr('Cartella'), x, i, @CartellaClick, 84);
+      b.Hint := Tr('Apre la cartella dove sta il programma');
+      b.ShowHint := True;
+    end;
   end;
   AccesiTic(nil);
   { Fino a sei righe in vista, poi si scorre. }
@@ -1248,15 +1294,61 @@ begin
   Result := not Basta;
 end;
 
+{$IFNDEF DARWIN}
+{ L'icona vera di un programma, da un file che si puo' mostrare. Prima quella del
+  catalogo; poi quella della sua voce di menu, se e' installato; poi quella che il
+  tema del sistema ha per lui. AGenerica: va bene anche una qualunque del suo
+  genere, come una calcolatrice. Usa GTK: solo dal filo principale. }
+procedure MettiIcona(var V: TVersione; AGenerica: Boolean);
+var n, f, g, tema, png: string; i: PGtkIconInfo;
+begin
+  if (V.Icona <> '') and not FileExists(V.Icona) then V.Icona := '';
+  if V.Icona = '' then
+  begin
+    n := '';
+    if V.Presente <> '' then
+      for f in SplitString(LeggiTutto(V.Presente), #10) do
+        if StartsStr('Icon=', f) then begin n := Trim(Copy(f, 6, MaxInt)); Break; end;
+    if StartsStr('/', n) and FileExists(n) then V.Icona := n;
+    tema := V.Tema;
+    if not AGenerica then
+      for g in SplitString('accessories-|applications-|utilities-|system-|multimedia-|preferences-|internet-|office-|graphics-|image-|text-|x-office-|audio-|video-', '|') do
+        if StartsStr(g, V.Tema) then tema := '';
+    for f in SplitString(n + '|' + tema + '|' + ChangeFileExt(V.Voce, '') + '|' + V.Id, '|') do
+    begin
+      if (V.Icona <> '') or (f = '') or (Pos('/', f) > 0) then Continue;
+      i := gtk_icon_theme_lookup_icon(gtk_icon_theme_get_default, PChar(f), 64, []);
+      if i = nil then Continue;
+      if gtk_icon_info_get_filename(i) <> nil then V.Icona := gtk_icon_info_get_filename(i);
+      g_object_unref(i);
+    end;
+  end;
+  if MatchText(ExtractFileExt(V.Icona), ['', '.png']) then Exit;
+  ForceDirectories(Cache + 'icone');
+  png := Cache + 'icone/' + ExtractFileName(V.Icona) + '.png';
+  if ImmagineInPng(V.Icona, png) then V.Icona := png else V.Icona := '';
+end;
+{$ENDIF}
+
+procedure TRicerca.MettiIcone;
+{$IFNDEF DARWIN} var i: Integer; {$ENDIF}
+begin
+  {$IFNDEF DARWIN} for i := 0 to High(Linux) do MettiIcona(Linux[i], Generiche); {$ENDIF}
+end;
+
 procedure TRicerca.Execute;
-var pronto: Boolean;
+var pronto: Boolean; t: string;
 begin
   try
     case Cosa of
       cosaCerca:
         begin
-          pronto := CatalogoPronto;
+          pronto := (Indirizzo(Nome, t) <> inNo) or CatalogoPronto;
           CercaTutto(Nome, pronto, Linux, Trovati);
+          Synchronize(@MettiIcone);
+          ScaricaIcone(Linux);
+          Generiche := True;
+          Synchronize(@MettiIcone);
           if (not pronto) and (Linux = nil) then
             Errore := Tr('Non riesco a leggere il catalogo dei programmi. Controlla la connessione.');
         end;
@@ -1296,8 +1388,19 @@ begin
   else if Key = VK_ESCAPE then begin Key := 0; edCerca.Text := ''; end;
 end;
 
-procedure TfMain.CercaCambia(Sender: TObject);
+procedure TfMain.CercaDopo(Data: PtrInt);
 begin
+  CercaClick(nil);
+end;
+
+procedure TfMain.CercaCambia(Sender: TObject);
+var n: Integer; t: string;
+begin
+  { Un indirizzo incollato parte da solo; a chi lo scrive serve Invio. }
+  n := Length(Trim(edCerca.Text));
+  if (n > FPrimaCercato + 10) and (Indirizzo(edCerca.Text, t) in [inFlathub, inAppImageHub]) then
+    Application.QueueAsyncCall(@CercaDopo, 0);
+  FPrimaCercato := n;
   { Casella vuota: tornano i propri programmi. }
   if (Trim(edCerca.Text) = '') and (FRicerca = nil) then
   begin
@@ -1308,34 +1411,121 @@ begin
 end;
 
 procedure TfMain.CercaClick(Sender: TObject);
+var tipo: TIndirizzo; cod: string;
 begin
   if (FRicerca <> nil) or (FLavoro <> nil) or (Trim(edCerca.Text) = '') then Exit;
   FAvviso := '';
   pbInvito.Invalidate;
+  tipo := Indirizzo(edCerca.Text, cod);
+  if (tipo = inAppImageHub) or (tipo = inAltro){$IFDEF DARWIN} or (tipo = inFlathub){$ENDIF} then
+  begin
+    FAperto := False;
+    Casa;
+    if tipo = inAltro then
+      FAvviso := Tr('Riconosco gli indirizzi dei programmi su Flathub e AppImageHub. Da un altro sito scarica il file, poi trascinalo qui.')
+    {$IFDEF DARWIN}
+    else FAvviso := Tr('È un programma per Linux: sul Mac non si può installare.');
+    {$ELSE}
+    { Il sito non vuole che un programma legga le sue pagine: scarica l'utente. }
+    else if OpenURL(cod) then
+    begin
+      FAvviso := Tr('Ti ho aperto la pagina: premi Download e scegli il file AppImage. Appena arriva in Scaricati ti avviso e lo preparo.');
+      FNotizia := FAvviso;
+      FAttesa := Now;
+    end
+    else FAvviso := Tr('Non riesco ad aprire il browser.');
+    {$ENDIF}
+    Disponi;
+    pbInvito.Invalidate;
+    Exit;
+  end;
   SvuotaElenco;
-  lblElenco.Caption := Tr('Cerco «') + Trim(edCerca.Text) + Tr('»...');
+  if tipo = inFlathub then lblElenco.Caption := Tr('Un momento...')
+  else lblElenco.Caption := Tr('Cerco «') + Trim(edCerca.Text) + Tr('»...');
   FAperto := True;
   AltoElenco(30);
   Avvia(cosaCerca);
   FRicerca.Start;
 end;
 
-procedure TfMain.MostraTrovati;
-var n, i: Integer; t: string;
+{ Apre un programma Linux dalla sua voce di menu. }
+procedure ApriVoce(const AFile: string);
+var o: string;
 begin
+  RunCommand('/bin/sh', ['-c', 'gio launch "$0" >/dev/null 2>&1 </dev/null &', AFile], o);
+end;
+
+{ Il colore dei pulsanti consigliati e' quello del tema. }
+procedure Evidenzia(B: TButton);
+begin
+  {$IFDEF LCLGtk3}
+  B.HandleNeeded;
+  gtk_style_context_add_class(gtk_widget_get_style_context(TGtk3Widget(B.Handle).Widget), 'suggested-action');
+  {$ELSE}
+  B.Font.Style := [fsBold];
+  {$ENDIF}
+end;
+
+{ Il programma Windows gia' installato con Travaso che si chiama cosi', o -1. }
+function Installato(const L: TProgrammi; const ANome: string): Integer;
+begin
+  for Result := 0 to High(L) do
+    with L[Result] do
+      if Completo and not AppImage and not Sito and (Flatpak = '') and (Pacchetto = '') and
+        (Prodotto(Nome) = Prodotto(ANome)) then Exit;
+  Result := -1;
+end;
+
+procedure TfMain.MostraTrovati;
+var n, i, k, c: Integer; t: string; doppio: Boolean; ri: TPanel; b: TButton;
+begin
+  FElenco := Programmi;
   SvuotaElenco;
   n := 0;
   for i in OrdineTrovati(edCerca.Text, FTrovateLinux, FTrovati) do
   begin
     if i >= 0 then
-      Tasto(Riga(n, FTrovati[i].Nome, Tr('Per Windows, versione ') + FTrovati[i].Versione, ''), Tr('Scegli'), 104, i, @ScegliClick)
+    begin
+      k := Installato(FElenco, FTrovati[i].Nome);
+      if k >= 0 then
+        Tasto(Riga(n, FTrovati[i].Nome, Tr('Ce l''hai già') + ' (Windows)', FElenco[k].Icona), Tr('Apri'), 104, i, @ScegliClick)
+      else
+        Tasto(Riga(n, FTrovati[i].Nome, Tr('Per Windows, versione ') + FTrovati[i].Versione, ''), Tr('Scegli'), 104, i, @ScegliClick);
+    end
     else with FTrovateLinux[-1 - i] do
     begin
-      if Modo = mWeb then t := Tr('Online, con la sua finestra') else t := Tr('Per Linux');
-      if Autore <> '' then t := t + Tr(', di ') + Autore;
-      if Descr <> '' then t := t + ': ' + Descr;
-      if Presente <> '' then t := Tr('Ce l''hai già, per Linux');
-      Tasto(Riga(n, Nome, t, Icona), Tr('Scegli'), 104, i, @ScegliClick);
+      doppio := (-i <= High(FTrovateLinux)) and FTrovateLinux[-i].Gemella;
+      if doppio then
+      begin
+        { Lo stesso programma da due parti: una riga, e un tasto per ciascuna. }
+        t := Tr('Per Linux');
+        if Presente <> '' then t := Tr('Ce l''hai già') + ' (Flatpak)'
+        else if FTrovateLinux[-i].Presente <> '' then t := Tr('Ce l''hai già') + ' (deb)';
+      end
+      else if Presente <> '' then t := Tr('Ce l''hai già. ') + Provenienza(FTrovateLinux[-1 - i])
+      else t := Provenienza(FTrovateLinux[-1 - i]);
+      if (Autore <> '') and (doppio or (Presente = '')) then t := t + Tr(', di ') + Autore;
+      if (Descr <> '') and (doppio or (Presente = '')) then t := t + ': ' + Descr;
+      if doppio then
+      begin
+        ri := Riga(n, Nome, t, Icona, 370);
+        c := Consigliata(FTrovateLinux[-1 - i], FTrovateLinux[-i]);
+        for k := 0 to 1 do
+          with FTrovateLinux[-1 - i + k] do
+          begin
+            if Presente <> '' then t := Tr('Apri') + IfThen(k = 0, ' Flatpak', ' deb')
+            else t := Trim(IfThen(k = 0, 'Flatpak ', 'deb ') + Versione);
+            b := Tasto(ri, t, 294 - k * 145, i - k, @ScegliClick, 135 + k * 10);
+            b.Hint := Provenienza(FTrovateLinux[-1 - i + k]) + IfThen(Versione <> '', Tr(', versione ') + Versione);
+            if k = c then
+            begin
+              b.Hint := b.Hint + LineEnding + Tr('Consigliata.');
+              Evidenzia(b);
+            end;
+            b.ShowHint := True;
+          end;
+      end
+      else Tasto(Riga(n, Nome, t, Icona), IfThen(Presente <> '', Tr('Apri'), Tr('Scegli')), 104, i, @ScegliClick);
     end;
     Inc(n);
   end;
@@ -1347,10 +1537,31 @@ begin
 end;
 
 procedure TfMain.ScegliClick(Sender: TObject);
-var i: Integer;
+var i, k: Integer;
 begin
   if FRicerca <> nil then Exit;
   i := TButton(Sender).Tag;
+  if i >= 0 then
+  begin
+    k := Installato(FElenco, FTrovati[i].Nome);
+    if k >= 0 then
+    begin
+      FApreCome := acWindows;
+      Apri(FElenco[k].Dir, FElenco[k].Nome);
+      Exit;
+    end;
+  end
+  else if FTrovateLinux[-1 - i].Presente <> '' then
+  begin
+    ApriVoce(FTrovateLinux[-1 - i].Presente);
+    Close;
+    Exit;
+  end;
+  Scegli(i);
+end;
+
+procedure TfMain.Scegli(I: Integer);
+begin
   Libera;
   FFinito := False;
   if i >= 0 then
@@ -1407,7 +1618,7 @@ begin
 end;
 
 procedure TfMain.RicercaFinita(Sender: TObject);
-var r: TRicerca; s: TScheda;
+var r: TRicerca; s: TScheda; t: string;
 begin
   r := FRicerca;
   FRicerca := nil;
@@ -1422,6 +1633,11 @@ begin
         MostraTrovati;
         if r.Errore <> '' then lblElenco.Caption := Tr('Non riesco a cercare');
         FAvviso := r.Errore;
+        if (r.Errore = '') and (Indirizzo(r.Nome, t) = inFlathub) then
+        begin
+          if r.Linux <> nil then begin Scegli(-1); Exit; end;
+          FAvviso := Tr('Per i programmi di Flathub serve Flatpak, che su questo computer non c''è. Installalo dal gestore dei programmi.');
+        end;
         Disponi;
       end;
     cosaScheda:
@@ -1452,6 +1668,17 @@ begin
         if FAnalisi <> nil then btnVaiClick(nil);
       end;
   end;
+end;
+
+{ I file del programma, nel gestore dei file. }
+procedure TfMain.CartellaClick(Sender: TObject);
+var d: string;
+begin
+  d := ExtractFileDir(FElenco[TButton(Sender).Tag].Exe);
+  if not DirectoryExists(d) then
+    ShowMessage(Tr('Non trovo più questa cartella: ') + d)
+  else if not OpenDocument(d) then
+    ShowMessage(Tr('Non riesco ad aprire questa cartella: ') + d);
 end;
 
 { Il programma e' ancora aperto da un'altra parte? I rimedi lo chiuderebbero. }
@@ -1555,6 +1782,7 @@ begin
   FApreId := ExtractFileName(ExcludeTrailingPathDelimiter(ADir));
   FApre := ANome;
   FApreGiri := 0;
+  FApreErrori := 0;
   FAvviso := '';
   ApriProgramma(ADir);
   lblEsito.Font.Color := clWindowText;
@@ -1572,6 +1800,14 @@ begin
   vivo := False;
   if e <> efAperta then
     for pid in Processi do if (pid > 1) and HaId(pid, FApreId) then begin vivo := True; Break; end;
+  { Un errore di Wine con il programma ancora vivo: mezzo minuto di pazienza, poi
+    decide se risponde. }
+  if (e = efErrore) and vivo then
+  begin
+    Inc(FApreErrori);
+    if FApreErrori < 60 then Exit;
+    if FinestraRisponde(FApreId) then e := efAperta;
+  end;
   { Aperto, oppure vivo da un po' senza finestre: sta nella barra, o e' un
     programma Linux di cui le finestre non si vedono da qui. }
   if FApreCome = acWindows then t := 'x' else t := '';
@@ -1584,6 +1820,17 @@ begin
     Exit;
   end;
   if (e = efNessuna) and (vivo or (FApreGiri < 16)) then Exit;
+  { Con la scheda NVIDIA non va: si riapre da soli con quella normale. }
+  if ProvatoConNvidia(CartellaSchede + FApreId) then
+  begin
+    ChiudiProgramma(FApreId);
+    FApreGiri := 0;
+    FApreErrori := 0;
+    ApriProgramma(CartellaSchede + FApreId);
+    lblEsito.Caption := Tr('Con la scheda NVIDIA non va: lo riapro con quella normale...');
+    Disponi;
+    Exit;
+  end;
   tmApre.Enabled := False;
   t := Tr('«') + FApre + Tr('» non si è aperto. ');
   if e = efErrore then t := Tr('«') + FApre + Tr('» si è aperto con un errore. ');
@@ -1862,7 +2109,19 @@ begin
   end;
   Mostra;
   {$ENDIF}
-  if (Length(FileNames) > 0) and (FLavoro = nil) and (FRicerca = nil) then Carica(FileNames[0]);
+  if (Length(FileNames) = 0) or (FLavoro <> nil) or (FRicerca <> nil) then Exit;
+  { Un indirizzo trascinato dal browser vale come incollato nella ricerca. }
+  if StartsText('https://', FileNames[0]) or StartsText('http://', FileNames[0]) then
+  begin
+    FAperto := False;
+    Casa;
+    edCerca.OnChange := nil;
+    edCerca.Text := Trim(FileNames[0]);
+    edCerca.OnChange := @CercaCambia;
+    FPrimaCercato := Length(edCerca.Text);
+    CercaClick(nil);
+  end
+  else Carica(FileNames[0]);
 end;
 
 procedure TfMain.pbInvitoClick(Sender: TObject);
@@ -1894,7 +2153,7 @@ begin
 end;
 
 procedure TfMain.Carica(const AFile: string; const ANome: string);
-var ico, png, dir: string; app: TDatiApp;
+var uno: TVersioni; ico, png, dir: string; app: TDatiApp;
 begin
   { Un file trascinato non c'entra con quello che si era cercato. }
   if ANome = '' then
@@ -1918,6 +2177,33 @@ begin
   FLinux := Default(TVersione);
   { Dal catalogo: la versione Linux l'utente l'ha gia' vista. }
   if ANome <> '' then FAnalisi.Nome := ANome
+  {$IFNDEF DARWIN}
+  else if FAnalisi.Genere in [gDeb, gRpm] then
+  begin
+    { Un pacchetto grosso prende qualche secondo. }
+    Screen.Cursor := crHourGlass;
+    FAvviso := Tr('Controllo il pacchetto...');
+    pbInvito.Repaint;
+    Application.ProcessMessages;
+    try
+      if FAnalisi.Genere = gRpm then FLinux := EsaminaPacco(AFile, paRpm) else FLinux := EsaminaPacco(AFile, paDeb);
+      MettiIcona(FLinux, False);
+      SetLength(uno, 1);
+      uno[0] := FLinux;
+      ScaricaIcone(uno);
+      FLinux := uno[0];
+      MettiIcona(FLinux, True);
+    finally
+      Screen.Cursor := crDefault;
+    end;
+    if FLinux.Modo = mNessuno then
+    begin
+      FAvviso := Tr('«') + ExtractFileName(AFile) + Tr('» ') + LineEnding + FLinux.Frase;
+      Casa;
+      Exit;
+    end;
+  end
+  {$ENDIF}
   else if FAnalisi.Genere <> gAppImage then
     FLinux := CercaVersione(FAnalisi.Nome, FAnalisi.Azienda, AFile);
   if (FAnalisi.Genere = gStore) and (FLinux.Modo = mNessuno) then
@@ -1952,7 +2238,11 @@ begin
     end
     else if EstraiIcona(AFile, ico) and IcoInPng(ico, png) then
       imgIcona.Picture.LoadFromFile(png);
-    if FLinux.Icona <> '' then imgIcona.Picture.LoadFromFile(FLinux.Icona);
+    if LowerCase(ExtractFileExt(FLinux.Icona)) = '.svg' then
+    begin
+      if ImmagineInPng(FLinux.Icona, png) then imgIcona.Picture.LoadFromFile(png);
+    end
+    else if FLinux.Icona <> '' then imgIcona.Picture.LoadFromFile(FLinux.Icona);
   except
     on E: Exception do ;   // un'icona che manca non ferma il resto
   end;
@@ -1982,12 +2272,12 @@ begin
   if FLinux.Modo <> mNessuno then
   begin
     lblNome.Caption := FLinux.Nome;
-    if FLinux.Modo = mWeb then lblTipo.Caption := Tr('Programma online')
-    else lblTipo.Caption := Tr('Programma per Linux');
+    lblTipo.Caption := Provenienza(FLinux);
   end;
   btnVai.Caption := Tr('Installa');
   btnAltra.Caption := Tr('Versione Windows');
-  if FLinux.Presente <> '' then btnVai.Caption := Tr('Apri')
+  if FLinux.Aggiorna then btnVai.Caption := Tr('Aggiorna')
+  else if FLinux.Presente <> '' then btnVai.Caption := Tr('Apri')
   else if FLinux.Modo = mUfficiale then btnVai.Caption := Tr('Apri il sito')
   else if (FAnalisi.Genere = gAppImage) and (FLinux.Frase <> '') then btnVai.Caption := Tr('Sostituisci');
   if FLinux.Dubbio then
@@ -1996,7 +2286,7 @@ begin
     if FLinux.Presente <> '' then btnVai.Caption := Tr('Sì, apri') else btnVai.Caption := Tr('Sì, installa');
     btnAltra.Caption := Tr('No, quello Windows');
   end;
-  btnAltra.Visible := (FLinux.Modo <> mNessuno) and (FAnalisi.Genere <> gStore);
+  btnAltra.Visible := (FLinux.Modo <> mNessuno) and not (FAnalisi.Genere in [gStore, gDeb, gRpm]);
   btnVai.Enabled := True;
   btnAltro.Caption := Tr('Indietro');
   btnAltro.Enabled := True;
@@ -2055,7 +2345,7 @@ begin
   end;
   if (not FFinito) and (FLinux.Presente <> '') then
   begin
-    RunCommand('/bin/sh', ['-c', 'gio launch "$0" >/dev/null 2>&1 </dev/null &', FLinux.Presente], o);
+    ApriVoce(FLinux.Presente);
     Close;
     Exit;
   end;
@@ -2121,6 +2411,12 @@ begin
     lblNome.Caption := FAnalisi.Nome;
     lblEsito.Caption := {$IFDEF DARWIN}Tr('È pronto. Lo trovi con Spotlight, o dall''icona di Travaso in alto.'){$ELSE}Tr('È pronto. Lo trovi nel menu delle applicazioni.'){$ENDIF};
     btnVai.Caption := Tr('Apri');
+    { Un pacchetto senza voce di menu: niente da aprire. }
+    if not FileExists(FMotore.Scheda + '/avvia.sh') then
+    begin
+      lblEsito.Caption := FMotore.Messaggio;
+      btnVai.Enabled := False;
+    end;
     { L'installatore preso dal catalogo ha finito il suo compito. }
     if (FScaricato <> '') and (FAnalisi.FilePath = FScaricato) and
       (LeggiIni(FMotore.Scheda + '/travaso.ini', 'programma', 'exe') <> FScaricato) then
@@ -2259,9 +2555,11 @@ begin
 end;
 
 { Arriva dal thread di lavoro: la domanda si fa in quello grafico. }
-function TfMain.Chiedi(const S: string): Boolean;
+function TfMain.Chiedi(const S, ASi, ANo: string): Boolean;
 begin
   FDomanda := S;
+  FDomandaSi := ASi;
+  FDomandaNo := ANo;
   TThread.Synchronize(nil, @ChiediOra);
   Result := FRisposta;
 end;
@@ -2270,7 +2568,7 @@ procedure TfMain.ChiediOra;
 begin
   if FBarra <> nil then Mostra;
   FRisposta := QuestionDlg('Travaso', FDomanda, mtConfirmation,
-    [mrYes, Tr('Cerca una soluzione'), mrNo, Tr('Lascia stare'), 'IsDefault', 'IsCancel'], 0) = mrYes;
+    [mrYes, FDomandaSi, mrNo, FDomandaNo, 'IsDefault', 'IsCancel'], 0) = mrYes;
 end;
 
 {$IFNDEF DARWIN}
@@ -2412,7 +2710,7 @@ begin
   r := Rect(56, 34, pbInvito.Width - 10, pbInvito.Height - 4);
   if FAvviso <> '' then
   begin
-    c.Font.Color := Rosso;
+    if FAvviso <> FNotizia then c.Font.Color := Rosso;
     s := FAvviso;
     st.SingleLine := False;
     st.Wordbreak := True;

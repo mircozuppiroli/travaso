@@ -1,18 +1,41 @@
 RICETTE DI TRAVASO
 
-Un file .txt per ogni programma. Si puo' copiare capcut.txt, cambiargli nome e
+Un file .txt per ogni ricetta. Si puo' copiare capcut.txt, cambiargli nome e
 modificarlo. Poi, dalla cartella di Travaso:
 
     ./0_ricette.sh
 
-Lo script valida le ricette e aggiorna catalogo/ricette.txt. Includi il catalogo
-generato nello stesso commit delle ricette modificate. Travaso scarica il
-catalogo dal ramo main del repository mircozuppiroli/travaso su GitHub.
-Travaso rilegge l'elenco da solo, al massimo ogni sei ore e a ogni avvio.
+Lo script controlla le ricette e scrive due elenchi:
+
+    catalogo/ricette.txt      solo quelle con stato=confermata
+    catalogo/da-provare.txt   tutte le altre (le leggono i Travaso dalla 0.9.0.3)
+
+I Travaso piu' vecchi leggono solo il primo e non guardano lo stato: per questo
+li' dentro stanno solo ricette sicure. Vanno pubblicati tutti e due, uguali, in
+due posti: nel ramo main del repository mircozuppiroli/travaso su GitHub, nello
+stesso commit delle ricette modificate, e sul server, nella cartella
+ricette-travaso. Travaso legge da GitHub e, se non risponde, dal server.
+Li rilegge da solo, al massimo ogni sei ore e a ogni avvio.
+
+L'INTERRUTTORE DELLA RICERCA SUL WEB
+
+Travaso (dalla 0.9.0.3) sa cercare le soluzioni nell'archivio pubblico delle
+segnalazioni di Wine, ma tiene la ricerca spenta e non la propone. Per
+accenderla, solo dopo il permesso di WineHQ, scrivere in OPZIONI.txt:
+
+    ricerca-web=si
+
+poi lanciare 0_ricette.sh e pubblicare i due elenchi. Per rispegnerla: no.
+Vale per tutti entro circa sei ore, senza un Travaso nuovo. Ognuno decide
+comunque per se': la prima volta Travaso chiede il permesso.
+I Travaso piu' vecchi ignorano questa riga.
 
 COME E' FATTO UN FILE
 
 [CapCut.exe]          il nome del file del programma, come sta in Windows
+                      ([CapCut.exe#2] per una seconda ricetta)
+stato=confermata      confermata, funziona-per-alcuni, da-provare o
+                      non-funziona-piu (questa non si propone)
 sintomo=nero          nero, muto, caratteri, lento, altro
 rimedio=...           uno di quelli qui sotto, scritto uguale
 subito=si             si = gia' alla prima installazione (vale solo per
@@ -23,6 +46,20 @@ avviso.it=            cosa deve sapere chi lo usa (si puo' lasciare vuoto)
 avviso.en=            lo stesso in inglese
 consiglio.it=         cosa dire se niente e' servito (si puo' lasciare vuoto)
 consiglio.en=         lo stesso in inglese
+
+Righe facoltative, per scegliere quale provare prima:
+
+conferme=5            quante persone hanno detto che funziona
+fallite=1             quante che non funziona
+schede=amd:3,nvidia:2 le conferme divise per scheda video (amd, nvidia, intel)
+wine=11.0             con quale versione di Wine
+data=2026-12-29       l'ultima prova, anno-mese-giorno
+fonte=https://...     da dove viene; Travaso non la mostra e non la apre
+
+Si comincia dalle confermate, poi quelle che funzionano per alcuni, poi quelle
+da provare. A parita' conta di piu' chi ha la stessa marca di scheda video, poi
+le altre conferme, meno le fallite, e infine la data piu' recente.
+subito=si vale solo con stato=confermata, e se chi cura l'elenco e' d'accordo.
 
 I testi stanno su una riga sola, al massimo 600 lettere, senza indirizzi, @ o comandi.
 Una riga che comincia con ; e' un appunto.
@@ -43,6 +80,18 @@ caratteri-windows     caratteri originali di Windows
 caselle-di-testo      caselle di testo di Windows
 disegno-scritte       disegno delle scritte di Windows (GDI+)
 wine-nuovo            una versione piu' recente di Wine
+proton                il Wine dei giochi (solo Linux)
+mfc42                 librerie di Visual C++ 6
+vb6run                supporto per Visual Basic 6
+dotnet48              il .NET completo di Microsoft
+vcrun2013, vcrun2022  librerie di Visual C++ 2013 e 2015-2022
+msxml3, msxml6        lettori di file XML di Microsoft
+d3dcompiler_47        effetti grafici di DirectX
+comctl32              pulsanti ed elenchi di Windows
+xmllite, mspatcha     altri due pezzi di Windows
+
+Dalla riga "proton" in giu' li conosce Travaso dalla 0.9.0.3: quelli piu'
+vecchi ignorano la ricetta intera.
 
 Travaso non esegue niente che arrivi dal server: sceglie solo fra questi
 rimedi, che conosce gia'. Quello che non riconosce lo ignora.

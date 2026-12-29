@@ -27,6 +27,9 @@ Travaso downloads the following components as needed. The respective upstream li
 | Winetricks | [Sorgente e avviso di licenza / Source and licence notice](https://github.com/Winetricks/winetricks/blob/20260125/src/winetricks), LGPL-2.1-or-later |
 | Wine Mono | [Sorgenti e avvisi / Sources and notices](https://github.com/wine-mono/wine-mono) · [Download WineHQ](https://dl.winehq.org/wine/wine-mono/) |
 | DXVK | [Licenza zlib / zlib licence](https://github.com/doitsujin/dxvk/blob/v3.2.1/LICENSE) · [Build macOS di Gcenx](https://github.com/Gcenx/DXVK-macOS/releases/tag/v1.10.3-20230507-repack) |
+| GE-Proton (Linux) | [Sorgenti e licenze / Sources and licences](https://github.com/GloriousEggroll/proton-ge-custom) |
+| umu-launcher (Linux) | [Sorgenti e licenza / Sources and licence](https://github.com/Open-Wine-Components/umu-launcher) |
+| Steam Linux Runtime 4 (Linux) | [Distribuzione Valve / Valve distribution](https://repo.steampowered.com/steamrt4/images/). Licenze dei singoli componenti. Licences of the individual components. |
 | llama.cpp | [Licenza MIT / MIT licence](https://github.com/ggml-org/llama.cpp/blob/b13721/LICENSE) |
 | Modello Qwen3-4B-GGUF | [Scheda del modello e licenza Apache 2.0 / Model card and Apache 2.0 licence](https://huggingface.co/Qwen/Qwen3-4B-GGUF) |
 | Runtime Microsoft | [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist), [.NET](https://dotnet.microsoft.com/en-us/download/dotnet), Jet e MDAC. Le condizioni variano per componente e versione. Terms vary by component and version. |

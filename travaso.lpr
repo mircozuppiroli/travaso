@@ -3,7 +3,7 @@ program travaso;
 {$mode objfpc}{$H+}
 
 uses
-  cthreads, {$IFNDEF DARWIN}cmem, uprima,{$ELSE}uriapri,{$ENDIF} BaseUnix, termio, Interfaces, Forms, ulingua, SysUtils, StrUtils, umain, uanalisi, uprogrammi, umotore, usistema, Process, ufinestre, uappimage, ulinux, uaspetto, uwinget{$IFNDEF DARWIN}, usfondo, urete, Dialogs, Controls{$ENDIF};
+  cthreads, {$IFNDEF DARWIN}cmem, uprima,{$ELSE}uriapri,{$ENDIF} BaseUnix, termio, Interfaces, Forms, ulingua, SysUtils, StrUtils, umain, uanalisi, uprogrammi, umotore, usistema, Process, ufinestre, uappimage, ulinux, {$IFNDEF DARWIN}upacchetti,{$ENDIF} unvidia, uaspetto, uwinget{$IFNDEF DARWIN}, usfondo, urete, Dialogs, Controls{$ENDIF};
 
 { Prove da terminale, senza finestra:
     travaso --analizza file.exe
@@ -26,13 +26,19 @@ begin
   m := TMotore.Create(a, nil);
   if (a.Genere <> gAppImage) and (GetEnvironmentVariable('TRAVASO_SOLO_WINE') = '') then
   begin
+    {$IFNDEF DARWIN}
+    if a.Genere = gDeb then m.Linux := EsaminaPacco(a.FilePath, paDeb)
+    else if a.Genere = gRpm then m.Linux := EsaminaPacco(a.FilePath, paRpm)
+    else
+    {$ENDIF}
     m.Linux := CercaVersione(a.Nome, a.Azienda, a.FilePath);
+    if (m.Linux.Modo = mNessuno) and (m.Linux.Frase <> '') then WriteLn('PACCHETTO: ', m.Linux.Frase);
     if m.Linux.Modo <> mNessuno then WriteLn('LINUX: ', m.Linux.Nome, ' | ', m.Linux.Id, ' | ', m.Linux.Frase, ' | ', m.Linux.Presente);
     { Senza finestra nessuno puo' confermare: nel dubbio resta Windows. }
     if m.Linux.Dubbio and (GetEnvironmentVariable('TRAVASO_SI') = '') then m.Linux := Default(TVersione);
     if (m.Linux.Presente <> '') or (m.Linux.Modo = mUfficiale) then Exit;
   end;
-  if (a.Genere = gStore) and (m.Linux.Modo = mNessuno) then Exit;
+  if (a.Genere in [gStore, gDeb, gRpm]) and (m.Linux.Modo = mNessuno) then Exit;
   m.Pianifica;
   for i := 0 to High(m.Passi) do WriteLn('  - ', m.Passi[i].Testo);
   if m.Informazione <> '' then WriteLn('  i ', m.Informazione);
@@ -51,12 +57,22 @@ end;
 { Per le prove: "--cerca nome" elenca; "--cerca nome scheda|scarica" fa anche
   quello, sul primo trovato. }
 procedure Cerca;
-var t: TTrovati; l: TVersioni; s: TScheda; i: Integer;
+var t: TTrovati; l: TVersioni; s: TScheda; i: Integer; cod: string;
+
+  { La versione in deb dello stesso programma. }
+  function Deb(K: Integer): string;
+  begin
+    Result := '';
+    if (K <= High(l)) and l[K].Gemella then Result := 'deb ' + l[K].Id + ' ' + l[K].Versione +
+      ' | consigliata ' + IntToStr(Consigliata(l[K - 1], l[K])) + IfThen(l[K - 1].Presente <> '', ' | apri Flatpak') + IfThen(l[K].Presente <> '', ' | apri deb');
+  end;
+
 begin
-  if not CatalogoPronto then begin WriteLn('senza catalogo'); Exit; end;
+  if (Indirizzo(ParamStr(2), cod) = inNo) and not CatalogoPronto then begin WriteLn('senza catalogo'); Exit; end;
   CercaTutto(ParamStr(2), True, l, t);
   for i in OrdineTrovati(ParamStr(2), l, t) do
-    if i < 0 then WriteLn('LINUX ', l[-1 - i].Nome, ' | ', l[-1 - i].Id, ' | dubbio ', l[-1 - i].Dubbio)
+    if i < 0 then WriteLn('LINUX ', l[-1 - i].Nome, ' | ', l[-1 - i].Id, ' | dubbio ', l[-1 - i].Dubbio,
+      ' | ', Ord(l[-1 - i].Modo), ' ', l[-1 - i].Versione, ' | ', Deb(-i))
     else WriteLn(t[i].Voto, ' ', t[i].Nome, ' | ', t[i].Id, ' | ', t[i].Versione, ' | ', t[i].Autore);
   if (t = nil) or (ParamCount < 3) then Exit;
   try
@@ -140,13 +156,16 @@ begin
 end;
 {$ENDIF}
 
-procedure ControllaRicette(const AFile: string);
-var no: string; r: TRicettaProgramma;
+procedure ControllaRicette(const AFile, AProva: string);
+var no, prova: string; r: TRicettaProgramma;
 begin
   RicetteProgrammi := nil;
-  if not UsaElenco(LeggiTutto(AFile), no) then begin WriteLn('NON VALIDO'); Flush(Output); fpExit(2); end;
+  prova := '';
+  if AProva <> '' then prova := LeggiTutto(AProva);
+  if not UsaElenco(LeggiTutto(AFile), no, prova) then begin WriteLn('NON VALIDO'); Flush(Output); fpExit(2); end;
   for r in RicetteProgrammi do
-    WriteLn('OK ', r.Exe, ': ', NomeRimedio(r), IfThen(r.Subito, ', subito'), IfThen(r.Mac, ', anche Mac'));
+    WriteLn('OK ', r.Exe, ': ', NomeRimedio(r), IfThen(r.Stato <> srConfermata, ', da provare'), IfThen(r.Subito, ', subito'), IfThen(r.Mac, ', anche Mac'));
+  WriteLn('ricerca-web=', IfThen(RicercaWeb, 'si', 'no'));
   if no <> '' then Write('SCARTATE'#10, no);
   Flush(Output);
   fpExit(Ord(no <> ''));
@@ -185,13 +204,17 @@ begin
     GTK3 chiuso senza essere mai partito va in errore. }
   if GiaPronto then fpExit(0);
   if (ParamCount >= 2) and (ParamStr(1) = '--cerca') then begin Cerca; Exit; end;
+  { Per avvia.sh: la scheda NVIDIA si puo' usare adesso? Un Travaso piu' vecchio
+    cerca un ambiente con quel nome e risponde no. }
+  if (ParamCount = 2) and (ParamStr(1) = '--aspetto') and (ParamStr(2) = 'nvidia') then
+    fpExit(Ord(not NvidiaPronta));
   if (ParamCount = 2) and (ParamStr(1) = '--aspetto') then
   begin
     {$IFNDEF DARWIN} FaiVegliare(ParamStr(2)); {$ELSE} PrimaDiAprire(ParamStr(2)); {$ENDIF}
     fpExit(Ord(not Aspetto(ParamStr(2))));
   end;
   { Per 0_ricette.sh: dice quali ricette di quel file Travaso prende e quali no. }
-  if (ParamCount = 2) and (ParamStr(1) = '--ricette') then ControllaRicette(ParamStr(2));
+  if (ParamCount in [2, 3]) and (ParamStr(1) = '--ricette') then ControllaRicette(ParamStr(2), ParamStr(3));
   if (ParamCount = 2) and (ParamStr(1) = '--desktop') then
   begin
     VegliaDesktop(ParamStr(2));

@@ -9,7 +9,7 @@ interface
 uses ulingua, Classes, SysUtils;
 
 type
-  TGenere = (gSconosciuto, gPortatile, gInstaller, gMsi, gAppImage, gStore);
+  TGenere = (gSconosciuto, gPortatile, gInstaller, gMsi, gAppImage, gStore, gDeb, gRpm);
 
   TAnalisi = class
   public
@@ -20,6 +20,8 @@ type
     Bit: Integer;            // 32, 64 oppure 0
     Terminale: Boolean;      // programma da riga di comando
     Access: Boolean;         // usa archivi di Microsoft Access (.mdb)
+    Gioco: Boolean;          // un gioco, o il negozio che li installa
+    Pesante: Boolean;        // disegna in 3D o fa calcoli con la scheda video
     DotNetFramework: Boolean;
     DotNetVero: Boolean;     // vuole il .NET di Microsoft: quello di Wine non basta
     DotNetModerno: string;   // es. '8.0' se serve il runtime .NET scaricabile
@@ -38,7 +40,7 @@ function EstraiIcona(const AExe, AIco: string): Boolean;
 
 implementation
 
-uses StrUtils, Math, fpjson, jsonparser, uappimage, usistema;
+uses StrUtils, Math, fpjson, jsonparser, uappimage{$IFNDEF DARWIN}, upacchetti{$ENDIF}, usistema;
 
 type
   TSezione = record VA, VSize, Raw, RawSize: Cardinal; end;
@@ -317,6 +319,8 @@ function TAnalisi.Descrizione: string;
 begin
   case Genere of
     gAppImage: Result := 'AppImage';
+    gDeb: Result := Tr('Pacchetto .deb per Linux');
+    gRpm: Result := Tr('Pacchetto .rpm per Linux');
     gStore: Result := Tr('Pacchetto del Microsoft Store');
     gMsi: Result := Tr('Pacchetto di installazione Windows');
     gInstaller: Result := Tr('Programma di installazione');
@@ -385,6 +389,38 @@ const
 
 begin
   Result := Dentro or (not CartellaComune(ExtractFilePath(AFile)) and Accanto(ExtractFilePath(AFile), 1));
+end;
+
+{ Le librerie del 3D. Le usano anche i programmi fatti come un browser, per
+  disegnare le loro finestre: quelli non sono pesanti, salvo che abbiano anche
+  un pezzo che calcola con la scheda. }
+function LibreriaPesante(const N: string; ABrowser: Boolean): Boolean;
+const
+  Sempre: array[0..5] of string = ('d3d12.', 'd3d12core.', 'nvcuda.', 'nvencodeapi', 'opencl.', 'unityplayer.');
+  Tre: array[0..8] of string = ('d3d8.', 'd3d9.', 'd3d10.', 'd3d10_1.', 'd3d11.', 'd3dx', 'vulkan-1.', 'opengl32.', 'ddraw.');
+var s: string;
+begin
+  Result := False;
+  for s in Sempre do if StartsText(s, N) then Exit(True);
+  if ABrowser then Exit;
+  for s in Tre do if StartsText(s, N) then Exit(True);
+end;
+
+{ Un gioco si riconosce dal nome del suo negozio, o dal motore che ha accanto. }
+function PareGioco(const ANomi: string; AAccanto, ALibrerie: TStrings): Boolean;
+const
+  Negozi: array[0..12] of string = ('battle.net', 'battlenet', 'blizzard', 'epic games', 'epicinstaller',
+    'epicgames', 'gog galaxy', 'gog.com', 'ubisoft', 'eaappinstaller', 'eadesktop', 'rockstar games', 'amazon games');
+  Motori: array[0..7] of string = ('unityplayer.dll', 'gameassembly.dll', 'steam_api.dll', 'steam_api64.dll',
+    'eossdk-win64-shipping.dll', 'eossdk-win32-shipping.dll', 'galaxy.dll', 'galaxy64.dll');
+var s, n: string;
+begin
+  Result := True;
+  n := LowerCase(ANomi);
+  for s in Negozi do if Pos(s, n) > 0 then Exit;
+  if Pos('-win64-shipping.exe', n) > 0 then Exit;          // Unreal
+  for s in Motori do if (AAccanto.IndexOf(s) >= 0) or (ALibrerie.IndexOf(s) >= 0) then Exit;
+  Result := False;
 end;
 
 procedure TAnalisi.Leggi(const AFile: string);
@@ -500,6 +536,16 @@ var
     finally
       fatte.Free; imp.Free;
     end;
+  end;
+
+  function UsaScheda: Boolean;
+  var i, k: Integer; browser: Boolean;
+  begin
+    Result := True;
+    browser := acc.Find('libcef.dll', k) or acc.Find('icudtl.dat', k) or acc.Find('chrome_100_percent.pak', k);
+    for i := 0 to Librerie.Count - 1 do if LibreriaPesante(Librerie[i], browser) then Exit;
+    if acc.Find('unityplayer.dll', k) then Exit;
+    Result := False;
   end;
 
   { Setup riconosciuti dalle firme nel file, poi dal nome. }
@@ -636,6 +682,17 @@ begin
     Bit := 64;
     Exit;
   end;
+  {$IFNDEF DARWIN}
+  if GenerePacco(AFile) <> paNo then
+  begin
+    Genere := gDeb;
+    if GenerePacco(AFile) = paRpm then Genere := gRpm;
+    Bit := 64;
+    s := NomePacco(AFile, GenerePacco(AFile));
+    if s <> '' then Nome := s;
+    Exit;
+  end;
+  {$ENDIF}
   pe := nil;
   acc := TStringList.Create;
   veri := TStringList.Create;
@@ -652,7 +709,11 @@ begin
     pe.Leggi(0, m, 8);
     if CompareByte(m, MagicOLE, 8) = 0 then
     begin
-      if LowerCase(ExtractFileExt(AFile)) = '.msi' then Genere := gMsi
+      if LowerCase(ExtractFileExt(AFile)) = '.msi' then
+      begin
+        Genere := gMsi;
+        Gioco := PareGioco(ExtractFileName(AFile), acc, Librerie);
+      end
       else Impossibile := Tr('non è un programma Windows');
       Exit;
     end;
@@ -697,6 +758,10 @@ begin
     if PareInstaller then Genere := gInstaller else Genere := gPortatile;
     ElencaAccanto;
     Segui(pe);
+    Pesante := (Genere = gPortatile) and UsaScheda;
+    { Accanto a un setup c'e' di tutto: li' conta solo il nome. }
+    if Genere = gInstaller then acc.Clear;
+    Gioco := PareGioco(Nome + '|' + Azienda + '|' + desc + '|' + ExtractFileName(AFile), acc, Librerie);
     CercaDotNetModerno;
     if DotNetModerno <> '' then DotNetFramework := False;
     if (Genere = gPortatile) and (DotNetModerno = '') and not DotNetFramework then

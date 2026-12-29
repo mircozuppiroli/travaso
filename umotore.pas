@@ -8,7 +8,7 @@ unit umotore;
 
 interface
 
-uses ulingua, uprogrammi, Classes, SysUtils, Graphics, uanalisi, usistema, uappimage, ulinux, uaspetto{$IFNDEF DARWIN}, urete{$ENDIF};
+uses ulingua, uprogrammi, Classes, SysUtils, Graphics, uanalisi, usistema, uappimage, ulinux, uaspetto, uweb{$IFNDEF DARWIN}, urete{$ENDIF};
 
 type
   TStato = (stAttesa, stInCorso, stFatto, stErrore);
@@ -19,14 +19,15 @@ type
     Testo: string;
     Comp: Integer;
     Stato: TStato;
-    Nota: string;
+    Nota: string;            // nell'elenco dei passi
+    Spiega: string;          // che cosa sta facendo e perche', per la barra
   end;
 
   TCopia = (cpNo, cpTutta, cpVicini);
 
   TCambio = procedure of object;
   { Una domanda all'utente; chiamata dal thread di lavoro. }
-  TChiedi = function(const S: string): Boolean of object;
+  TChiedi = function(const S, ASi, ANo: string): Boolean of object;
   { Il programma e' aperto: va meglio? }
   TMeglio = (mgSi, mgNo, mgBasta);
   TChiediMeglio = function: TMeglio of object;
@@ -48,6 +49,9 @@ type
     FBase: string;           // versione di Wine bloccata per questo programma
     FSintomo: TSintomo;      // quello che si sta valutando
     FProvataIA: Boolean;
+    FCure: string;           // quelle gia' provate dall'IA, tra spazi
+    FCercato: Boolean;       // si e' guardato anche sul web
+    FPagina: Int64;          // quando si e' chiesta l'ultima pagina
     FPrefix: string;         // ambiente in uso: quello comune, o uno privato
     FPresi, FTotale: Int64;  // scarico in piu' pezzi: gia' presi e totale
     FDir: string;            // scheda di questo programma
@@ -58,6 +62,9 @@ type
     FCopia: TCopia;
     FApp: TDatiApp;
     FImmagine: string;
+    FSenzaProton: Boolean;    // l'utente ha preferito il Wine normale
+    FNvidia, FNvidiaPrima, FPesante: Boolean;  // usa la scheda NVIDIA
+    FErroreAtteso: Boolean;       // si e' gia' aspettato dopo un errore, per niente
     FDice: string;                // l'errore mostrato dal programma stesso
     FPrima, FPrimaExe, FPrimaCart: string;    // com'era, prima di provare un rimedio
     {$IFNDEF DARWIN}
@@ -67,6 +74,7 @@ type
     function PerWine: string;
     procedure Dettaglio(const S: string);
     procedure Nota(I: Integer; const S: string);
+    procedure Dice(I: Integer; const ANota, ASpiega: string);
     procedure Stato(I: Integer; S: TStato);
     procedure Aggiungi(T: TTipoPasso; const S: string; C: Integer = -1);
     function Esegui(const AProg: string; const AArgs: array of string;
@@ -90,6 +98,9 @@ type
     function AccessPronto: Boolean;
     procedure PreparaAccess(I: Integer);
     procedure MettiAdo(const APacco: string);
+    procedure PrendiProton(I: Integer);
+    function MettiRicetta(const ACura: string): Integer;
+    procedure Spazio(const ADir: string);
     procedure CorreggiWine(const AVer: string);
     function WinePiuNuovo(I: Integer; ATerminale: Boolean): Boolean;
     procedure Alleggerisci(const ADir: string; ABit: Integer);
@@ -104,17 +115,21 @@ type
     function Privato: string;
     procedure MettiDesktop;
     function DiRicetta(K: Integer): Boolean;
+    function Adatto(K: Integer; ASintomo: TSintomo): Boolean;
+    function PaginaWeb(const AUrl: string): string;
+    function CercaNelWeb(I: Integer): TMenzioni;
     function UsaRicettaProgramma: Boolean;
     procedure TogliRicettaProgramma;
     function ProvaRicetta(I: Integer; ATerminale: Boolean; out AMotivo: string): Boolean;
     function PreparaIA(I: Integer): Boolean;
+    function Modello(const ADomanda, AGrammatica: string; AParole: Integer): string;
     function ChiediIA(const ARegistro, AEscluse: string): string;
     function ErroriDaVivo: string;
     function CuraIA(I: Integer; ATerminale: Boolean): Boolean;
-    procedure NuovoWine(I: Integer);
+    procedure NuovoWine(I: Integer; const AVer: string);
     procedure Winetricks(const ACura: string; I: Integer);
     procedure MettiDxvk(I: Integer);
-    procedure CopiaPerProva;
+    procedure CopiaPerProva(ALeggera: Boolean);
     procedure ButtaCopia;
     procedure FineProva;
     procedure Applica(I: Integer);
@@ -143,6 +158,8 @@ type
     procedure ProvaLinux;
     function Unix(const W: string): string;
     procedure ScriviLancio;
+    function SenzaNvidia: string;
+    function ProvaScheda(I, ASecondi: Integer; ATerminale: Boolean; out AMotivo: string): Boolean;
   public
     Passi: array of TPasso;
     Avvisi: TStringList;     // cose che non posso sistemare da solo
@@ -176,6 +193,8 @@ type
   end;
 
 procedure ApriProgramma(const ADir: string);
+{ Vero se quel programma usava la scheda NVIDIA: d'ora in poi no. }
+function ProvatoConNvidia(const ADir: string): Boolean;
 procedure RimediInterrotti;
 
 { Salva in PNG l'immagine piu' grande di un .ico. Solo dal thread principale. }
@@ -190,7 +209,7 @@ procedure ProteggiFileInRete(const AVer: string);
 
 implementation
 
-uses Process, IniFiles, StrUtils, BaseUnix, Unix, DateUtils, ufinestre, uricette, uia
+uses Process, IniFiles, StrUtils, BaseUnix, Unix, DateUtils, ufinestre, uricette, uia, unvidia{$IFNDEF DARWIN}, upacchetti{$ENDIF}
   {$IFDEF DARWIN}, umac{$ENDIF}
   {$IFDEF LCLGtk3}, LazGdkPixbuf2, LazGLib2, LazGObject2{$ENDIF};
 
@@ -348,9 +367,20 @@ begin
   if Assigned(FCambio) then FCambio();
 end;
 
+{ La spiegazione resta finche' non ne arriva un'altra: gli scarichi e le note
+  brevi non la tolgono. }
+procedure TMotore.Dice(I: Integer; const ANota, ASpiega: string);
+begin
+  if I < 0 then Exit;
+  Passi[I].Spiega := ASpiega;
+  Passi[I].Nota := ANota;
+  if Assigned(FCambio) then FCambio();
+end;
+
 procedure TMotore.Stato(I: Integer; S: TStato);
 begin
   Passi[I].Stato := S;
+  Passi[I].Spiega := '';
   if S <> stInCorso then Passi[I].Nota := '';
   if Assigned(FCambio) then FCambio();
 end;
@@ -360,7 +390,7 @@ begin
   SetLength(Passi, Length(Passi) + 1);
   with Passi[High(Passi)] do
   begin
-    Tipo := T; Testo := S; Comp := C; Stato := stAttesa; Nota := '';
+    Tipo := T; Testo := S; Comp := C; Stato := stAttesa; Nota := ''; Spiega := '';
   end;
 end;
 
@@ -429,6 +459,9 @@ begin
     if p.Completo and (p.Origine = FA.FilePath) and not p.AppImage and not p.Sito
       and (p.Flatpak = '') and (p.Pacchetto = '') and (TrovaWine(p.Wine) <> '') then Exit(p.Wine);
   Result := IfThen(WineAdatto, WinePrincipale, '');
+  { Una cartella di rete la vede solo il Wine principale. }
+  if FA.Gioco and not FSenzaProton and ProtonAdatto {$IFNDEF DARWIN} and (ReteDi(FA.FilePath).Server = '') {$ENDIF} then
+    Result := WineGiochi;
 end;
 
 { L'ambiente decide anche il Wine: usarne un altro lo cambierebbe per sempre. }
@@ -468,7 +501,9 @@ begin
   dir := LibrerieWine(FA.Bit, FBase);
   if FBase <> '' then
   begin
-    if FWine = '' then Aggiungi(tpWine, Tr('Scarico Wine, che fa funzionare i programmi Windows ') +
+    if (FWine = '') and (FBase = WineGiochi) then
+      Aggiungi(tpWine, Tr('Scarico Proton, il Wine fatto per i giochi (775 MB, solo la prima volta)'))
+    else if FWine = '' then Aggiungi(tpWine, Tr('Scarico Wine, che fa funzionare i programmi Windows ') +
       {$IFDEF DARWIN}Tr('(185 MB, solo la prima volta)'){$ELSE}Tr('(240 MB, solo la prima volta)'){$ENDIF});
   end
   else if (FWine = '') or ((FA.Bit = 32) and (dir = '') and (LibrerieWine(64) <> '')) then
@@ -650,7 +685,7 @@ end;
 
 { Lo stesso file ritrova la sua scheda; un altro con lo stesso nome no. }
 procedure TMotore.ScegliScheda;
-var s, base: string; c: Char; n: Integer;
+var s, base: string; c: Char; n: Integer; p: TProgramma;
 begin
   s := '';
   for c in LowerCase(FA.Nome) do
@@ -670,6 +705,10 @@ begin
     Inc(n);
     FDir := base + '-' + IntToStr(n);
   end;
+  { Lo stesso pacchetto ha una scheda sola, anche se arriva da un altro file. }
+  if Linux.Modo in [mPacchetto, mFile] then
+    for p in Programmi do
+      if (p.Pacchetto <> '') and (p.Pacchetto = Linux.Id) then FDir := p.Dir;
   if not ForceDirectories(FDir) then
     raise EStop.Create(Tr('Non riesco a creare la cartella ') + FDir);
   { Un programma difficile puo' avere un ambiente tutto suo. }
@@ -691,10 +730,99 @@ end;
 
 { Il Wine di Travaso: tre pacchetti di WineHQ aperti in una cartella, senza
   installarli. Le parti Linux a 32 bit non servono: Wine 11 fa da solo. }
+{ Proton sta con gli altri Wine, in una cartella sua. bin/wine e' uno script che
+  passa tutto a umu-launcher: cosi' il resto di Travaso lo usa senza saperlo. }
+procedure TMotore.PrendiProton(I: Integer);
+const
+  VeroWine = '#!/bin/sh'#10'# Il Wine dei giochi: GE-Proton dentro umu-launcher.'#10 +
+    'b=$(dirname "$(dirname "$(readlink -f "$0")")")'#10 +
+    'export PROTONPATH="$b/proton" UMU_FOLDERS_PATH="$b/scatola" UMU_RUNTIME_UPDATE=0 PROTON_VERB=run'#10 +
+    ': "${GAMEID:=umu-default}"; export GAMEID'#10 +
+    '# Per umu creare l''ambiente vuol dire non eseguire niente, e lo conta come errore.'#10 +
+    'if [ "$1" = wineboot ]; then python3 "$b/umu-run" ""; [ -e "$WINEPREFIX/system.reg" ]; exit; fi'#10 +
+    'exec python3 "$b/umu-run" "$@"'#10;
+  VeroServer = '#!/bin/sh'#10'b=$(dirname "$(dirname "$(readlink -f "$0")")")'#10 +
+    's="$b/proton/files/bin/wineserver"'#10 +
+    '"$s" --version >/dev/null 2>&1 && exec "$s" "$@"'#10 +
+    'exec "$b/scatola/umu/steamrt4/_v2-entry-point" --verb=run -- "$s" "$@"'#10;
+var d, p, u, s: string; st: TStatFS;
+begin
+  d := CartellaWine + WineGiochi;
+  ForceDirectories(CartellaWine);
+  if (fpStatFS(CartellaWine, @st) = 0) and (Int64(st.bavail) * st.bsize < 4000000000) then
+    raise EStop.Create(Tr('Per preparare i giochi servono almeno 4 GB liberi sul disco.'));
+  try
+    FTotale := GiochiByte;
+    u := Cache + 'umu-launcher-1.4.4.tar';
+    p := Cache + WineGiochi + '.tar.gz';
+    s := Cache + 'steamrt4-' + SteamVersione + '.tar.xz';
+    Scarica(UmuUrl, u, 'umu-launcher', I);
+    if not FileExists(u) then RenameFile(u + '.parziale', u);
+    VerificaImpronta(u, UmuImpronta, 'umu-launcher');
+    Scarica(ProtonUrl, p, 'Proton', I);
+    if not FileExists(p) then RenameFile(p + '.parziale', p);
+    Dice(I, Tr('controllo...'), Tr('Proton è scaricato: controllo che il file sia integro.'));
+    VerificaImpronta(p, ProtonImpronta, 'Proton');
+    FPresi := FTotale - 175324116;
+    Dice(I, Tr('scarico...'), Tr('Scarico l''ultimo pezzo: l''ambiente di Steam in cui girano i giochi.'));
+    Scarica(SteamUrl, s, Tr('l''ambiente dei giochi'), I);
+    if not FileExists(s) then RenameFile(s + '.parziale', s);
+    VerificaImpronta(s, SteamImpronta, Tr('l''ambiente dei giochi'));
+    Dice(I, Tr('preparo...'), Tr('Proton è scaricato: lo preparo e lo metto al suo posto.'));
+    { Il segno .installed.ok e il collegamento "umu" sono quelli che umu-launcher
+      lascia quando scarica da solo l'ambiente di Steam. }
+    if Esegui('/bin/sh', ['-c', 'set -e; d=$1; rm -rf --one-file-system -- "$d"; ' +
+      'mkdir -p -- "$d/bin" "$d/proton" "$d/scatola/umu"; ' +
+      'tar -xf "$2" -C "$d" --strip-components=1 --no-same-owner umu/umu-run; ' +
+      'tar -xf "$3" -C "$d/proton" --strip-components=1 --no-same-owner; ' +
+      'tar -xf "$4" -C "$d/scatola/umu" --no-same-owner; cd "$d/scatola/umu"; mv SteamLinuxRuntime_4 steamrt4; ' +
+      'ln -s _v2-entry-point steamrt4/umu; echo ok > steamrt4/.installed.ok; ' +
+      'test -x "$d/proton/proton" && test -f "$d/umu-run"',
+      'sh', d + '.parziale', u, p, s]) <> 0 then
+      raise EStop.Create(Tr('Non riesco a preparare Proton: forse manca spazio sul disco.'));
+    ScriviTutto(d + '.parziale/bin/wine', VeroWine);
+    ScriviTutto(d + '.parziale/bin/wineserver', VeroServer);
+    fpChmod(d + '.parziale/bin/wine', &755);
+    fpChmod(d + '.parziale/bin/wineserver', &755);
+    if not RenameFile(d + '.parziale', d) then
+      raise EStop.Create(Tr('Non riesco a preparare Proton: forse manca spazio sul disco.'));
+    DeleteFile(u); DeleteFile(p); DeleteFile(s);
+  finally
+    FTotale := 0; FPresi := 0;
+  end;
+end;
+
+{ Una ricetta di winetricks. Proton ha la sua copia, e vuole quella. }
+function TMotore.MettiRicetta(const ACura: string): Integer;
+var l: TStringList;
+begin
+  if VersioneDi(FPrefix) <> WineGiochi then
+    Exit(Esegui('sh', [Cache + 'winetricks-' + WTVersione, '-q', ACura]));
+  l := TStringList.Create;
+  try
+    if FileExists(FPrefix + '/winetricks.log') then l.LoadFromFile(FPrefix + '/winetricks.log');
+    if l.IndexOf(ACura) >= 0 then Result := 0         // umu direbbe errore
+    else Result := Wine(['winetricks', '-q', ACura]);
+  finally
+    l.Free;
+  end;
+end;
+
+{ Prima di copiare un ambiente: con dentro dei giochi puo' essere enorme. }
+procedure TMotore.Spazio(const ADir: string);
+var o: AnsiString; st: TStatFS;
+begin
+  if VersioneDi(ADir) <> WineGiochi then Exit;
+  if RunCommand('du', ['-sk', ADir], o) and (fpStatFS(ADir, @st) = 0) and
+    (StrToInt64Def(ExtractWord(1, o, [#9, ' ']), 0) * 1024 + 2000000000 > Int64(st.bavail) * st.bsize) then
+    raise EStop.Create(Tr('Manca spazio sul disco.'));
+end;
+
 procedure TMotore.PrendiWine(const AVer: string; I: Integer);
 var w: TWineNostro; z: TPezzoWine; d, f: string; st: TStatFS; arg: array of string; k: Integer;
 begin
   if TrovaWine(AVer) <> '' then begin CorreggiWine(AVer); Exit; end;
+  if AVer = WineGiochi then begin PrendiProton(I); Exit; end;
   d := CartellaWine + AVer;
   ForceDirectories(CartellaWine);
   if (fpStatFS(CartellaWine, @st) = 0) and (Int64(st.bavail) * st.bsize < 4000000000) then
@@ -714,7 +842,7 @@ begin
         SetLength(arg, Length(arg) + 1);
         arg[High(arg)] := f;
       end;
-      Nota(I, Tr('preparo...'));
+      Dice(I, Tr('preparo...'), Tr('Wine è scaricato: lo preparo e lo metto al suo posto.'));
       { Sola lettura: gli ambienti hanno collegamenti a questi file, e un setup
         che ci scrivesse sopra li rovinerebbe a tutti. }
       {$IFDEF DARWIN}
@@ -810,6 +938,7 @@ const
 
 var f, t, prima, dopo: RawByteString; i, k, p, fatti: Integer;
 begin
+  if AVer = WineGiochi then Exit;
   i := 0;
   while i <= High(Correzioni) do
   begin
@@ -943,6 +1072,7 @@ begin
   { Su macOS le librerie stanno in un'app che si aggiorna: i collegamenti si
     romperebbero. }
   {$IFDEF DARWIN} Exit; {$ENDIF}
+  if VersioneDi(FPrefix) = WineGiochi then Exit;      // ci pensa Proton
   orig := LibrerieWine(ABit, VersioneDi(FPrefix));
   if (orig = '') or not DirectoryExists(ADir) then Exit;
   l := TStringList.Create;
@@ -1109,6 +1239,8 @@ var wt, k, dll: string; n: Integer; prima: TStringList;
 begin
   if LeggiIni(FPrefix + '/ambiente.ini', 'ricette', Ricette[R].Id) <> '1' then
   begin
+    Dice(I, '', Tr('Aggiungo ') + Tr(Ricette[R].Nome) +
+      Tr(': è un pezzo di Windows usato da molti programmi.'));
     Strumento(Ricette[R].Strumento);
     PrendiRicette(I);
     wt := Cache + 'winetricks-' + WTVersione;
@@ -1118,7 +1250,7 @@ begin
       k := FPrefix + '/drive_c/windows/';
       DiWine(64, k + 'system32/', True);
       DiWine(32, k + 'syswow64/', True);
-      n := Esegui('sh', [wt, '-q', Ricette[R].Id]);
+      n := MettiRicetta(Ricette[R].Id);
       DiWine(64, k + 'system32/', False);
       DiWine(32, k + 'syswow64/', False);
     finally
@@ -1140,6 +1272,8 @@ procedure TMotore.InstallaComponente(C, I: Integer);
 var url, f, nome, appwiz, ver, t: string; n: Integer; o: AnsiString;
 begin
   if CompPronto(C) then Exit;
+  Dice(I, '', Tr('Aggiungo ') + Tr(Comp[C].Nome) +
+    Tr(': è un pezzo di Windows usato da molti programmi.'));
   if C = cMono then
   begin
     { Wine dice da solo quale versione vuole e ne conosce l'impronta. }
@@ -1369,7 +1503,7 @@ end;
   non resta aperto piu' nessuno dei due. Il programma appena installato, se si
   e' aperto da solo, non conta. }
 procedure TMotore.AspettaInstallatore;
-var pid, quiete, muto: Integer; vivo: Boolean; tit: string;
+var pid, quiete, muto: Integer; vivo: Boolean; tit: string; inizio: QWord;
 
   function Installa(APid: Integer): Boolean;
   var r, n, w: string;
@@ -1377,6 +1511,7 @@ var pid, quiete, muto: Integer; vivo: Boolean; tit: string;
     Result := False;
     r := LowerCase(StringReplace(RigaComando(APid), '\', '/', [rfReplaceAll]));
     if (r = '') or (Pos('.exe', r) + Pos('.tmp', r) + Pos('msiexec', r) = 0) then Exit;
+    if DiUmu(r) then Exit;
     n := Copy(r, 1, Pos('.exe', r + '.exe') + 3);
     if (Pos('/temp/', n) > 0) or (Pos('/windows/installer/', n) > 0) or (Pos('.tmp', n) > 0) then Exit(True);
     if Pos(LowerCase(FA.FilePath), r) > 0 then Exit(True);
@@ -1389,6 +1524,17 @@ var pid, quiete, muto: Integer; vivo: Boolean; tit: string;
 
 begin
   quiete := 0; muto := 0;
+  { Con Proton il setup e' partito a parte: prima di aspettarne la fine bisogna
+    vederlo cominciare. }
+  inizio := GetTickCount64;
+  if FBase = WineGiochi then
+  repeat
+    if Annullato then raise EStop.Create(Tr('Interrotto.'));
+    Sleep(300);
+    vivo := False;
+    for pid in Processi do
+      if (pid > 1) and HaId(pid, IdProg) and Installa(pid) then begin vivo := True; Break; end;
+  until vivo or (GetTickCount64 - inizio > 60000);
   repeat
     if Annullato then raise EStop.Create(Tr('Interrotto.'));
     vivo := False;
@@ -1412,7 +1558,14 @@ begin
     ScrivaniaFinta(FPrefix);
     Esegui(ParamStr(0), ['--aspetto', FPrefix]);
     FInizio := DateTimeToUnix(Now, False);
-    if FA.Genere = gMsi then n := Wine(['msiexec', '/i', FA.FilePath])
+    { umu non torna finche' resta aperto anche il programma lanciato dal setup. }
+    if FBase = WineGiochi then
+    begin
+      n := 0;
+      if FA.Genere = gMsi then Esegui('/bin/sh', ['-c', '"$0" "$@" &', FWine, 'msiexec', '/i', FA.FilePath])
+      else Esegui('/bin/sh', ['-c', '"$0" "$@" &', FWine, FA.FilePath]);
+    end
+    else if FA.Genere = gMsi then n := Wine(['msiexec', '/i', FA.FilePath])
     else n := Wine([FA.FilePath]);
     AspettaInstallatore;
     { Come si toglie: la voce nuova, saltando i componenti comuni. }
@@ -1536,8 +1689,28 @@ begin
 end;
 {$ENDIF}
 
+{ Il segno che con la scheda NVIDIA quel programma e' andato male. }
+function TMotore.SenzaNvidia: string;
+begin
+  Result := FDir + '/senza_nvidia';
+end;
+
+{ Lo dice il suo avvio, l'unico che conta. }
+function ConNvidia(const ADir: string): Boolean;
+begin
+  Result := (Pos(' --aspetto nvidia;', LeggiTutto(ADir + '/avvia.sh')) > 0) and
+    not FileExists(ADir + '/senza_nvidia');
+end;
+
+const
+  { Solo con Proton. Certi programmi mettono sopra l'immagine una finestra
+    trasparente (in CapCut le maniglie), che Wine disegna nera: la prima riga la
+    fa trasparente davvero. Nelle prove CapCut 10.1 poi si fermava, se disegnava
+    da un filo a parte: con la seconda no (29/12/2026). }
+  StratiVeri = 'export WINE_LAYERED_OVERLAY_ALPHA=1'#10'export QSG_RENDER_LOOP=basic'#10;
+
 procedure TMotore.ScriviLancio;
-var s, a: string; i: Integer; virg: Boolean;
+var s, a, com: string; i: Integer; virg: Boolean;
 begin
   s := '#!/bin/sh'#10'export WINEPREFIX=' + Quota(FPrefix) + #10 +
     'export TRAVASO_ID=' + Quota(IdProg) + #10 +
@@ -1547,6 +1720,7 @@ begin
     { Se no la grafica riempie il Terminale di righe a ogni avvio. }
     ': "${MVK_CONFIG_LOG_LEVEL:=1}"; export MVK_CONFIG_LOG_LEVEL'#10 +
     {$ENDIF}
+    IfThen(LeggiIni(FPrefix + '/ambiente.ini', 'ambiente', 'strati') = '1', StratiVeri) +
     { Se il tema e' cambiato, il programma si adegua. }
     '[ -x ' + Quota(TravasoStabile) + ' ] && ' + Quota(TravasoStabile) + ' --aspetto "$WINEPREFIX" >/dev/null 2>&1'#10 +
     { Su un server: prima si controlla che risponda, poi lo si tiene d'occhio. }
@@ -1558,23 +1732,37 @@ begin
     '  [ -e "$a" ] && a="Z:$(readlink -f -- "$a" | tr / ''\\'')"'#10 +
     '  set -- "$@" "$a"; n=$((n-1))'#10'done'#10 +
     { Da terminale si resta nella cartella dove si e'. }
-    'case "$0$TRAVASO_QUI" in */.local/bin/*|*:qui) ;; *) cd ' + Quota(FCartella) + ' || exit 1;; esac'#10 +
-    'exec ' + Quota(FWine) + ' ';
+    'case "$0$TRAVASO_QUI" in */.local/bin/*|*:qui) ;; *) cd ' + Quota(FCartella) + ' || exit 1;; esac'#10;
+  com := Quota(FWine) + ' ';
   if MatchText(ExtractFileExt(FExe), ['.bat', '.cmd']) then
-    s := s + 'cmd /c ' + Quota(IfThen(FPunto <> '', PerWine, 'Z:' + StringReplace(FExe, '/', '\', [rfReplaceAll])))
+    com := com + 'cmd /c ' + Quota(IfThen(FPunto <> '', PerWine, 'Z:' + StringReplace(FExe, '/', '\', [rfReplaceAll])))
   else
-    s := s + Quota(PerWine);
+    com := com + Quota(PerWine);
   { Argomenti del collegamento, divisi come farebbe Windows. }
   a := ''; virg := False;
   for i := 1 to Length(FArgs) + 1 do
     if (i > Length(FArgs)) or ((FArgs[i] = ' ') and not virg) then
     begin
-      if a <> '' then s := s + ' ' + Quota(a);
+      if a <> '' then com := com + ' ' + Quota(a);
       a := '';
     end
     else if FArgs[i] = '"' then virg := not virg
     else a := a + FArgs[i];
-  s := s + ' "$@"'#10;
+  com := com + ' "$@"';
+  { Se con la scheda NVIDIA si chiude subito con un errore, si riapre con
+    l'altra, e d'ora in poi resta su quella. Oltre 127 l'ha chiuso qualcuno. }
+  if FNvidia then
+  begin
+    DeleteFile(SenzaNvidia);
+    s := s + 'if [ ! -e ' + Quota(SenzaNvidia) + ' ] && [ -x ' + Quota(TravasoStabile) + ' ] && ' +
+      Quota(TravasoStabile) + ' --aspetto nvidia; then'#10 +
+      '  t=$(date +%s)'#10 +
+      '  env ' + VariabiliNvidia + ' ' + com + #10 +
+      '  r=$?'#10 +
+      '  [ $r -gt 0 ] && [ $r -lt 128 ] && [ $(($(date +%s)-t)) -lt 10 ] || exit $r'#10 +
+      '  : > ' + Quota(SenzaNvidia) + #10'fi'#10;
+  end;
+  s := s + 'exec ' + com + #10;
   ScriviTutto(FDir + '/avvia.sh', s);
   fpChmod(FDir + '/avvia.sh', &755);
 end;
@@ -1602,13 +1790,13 @@ function TMotore.ProvaUna(I, ASecondi: Integer; ATerminale: Boolean;
       if (q > 1) and HaId(q, IdProg) then
       begin
         r := LowerCase(StringReplace(RigaComando(q), '\', '/', [rfReplaceAll]));
-        if (Pos('.exe', r) > 0) and (Pos('/windows/', r) = 0) then Exit(True);
+        if (Pos('.exe', r) > 0) and (Pos('/windows/', r) = 0) and not DiUmu(r) then Exit(True);
       end;
     Result := False;
   end;
 
 var
-  p: TProcess; giro, k, w, c, ric, fermo, da, cadute: Integer; caduto: Boolean; fatte: string; e: TEsitoFinestra;
+  p: TProcess; giro, k, w, c, ric, fermo, da, cadute, errore, morto, attesa: Integer; caduto, conErrore: Boolean; fatte: string; e: TEsitoFinestra;
   tit, reg, manca, s: string;
 
   procedure Pausa;
@@ -1633,9 +1821,15 @@ begin
       p.Parameters.Add(FDir + '/avvia.sh');
       p.Execute;
       fermo := 0;
+      errore := 0;
+      morto := 0;
+      conErrore := False;
+      { Mezzi secondi. Con lo stesso programma si aspetta a lungo solo la prima volta. }
+      if FErroreAtteso then attesa := 20 else attesa := 60;
       e := efNessuna;
-      for k := 1 to ASecondi * 2 do
+      for k := 1 to ASecondi * 2 + attesa do
       begin
+        if (errore = 0) and (k > ASecondi * 2) then Break;
         Pausa;
         e := FinestraDi(IdProg, tit);
         if e = efAperta then
@@ -1647,7 +1841,37 @@ begin
           e := FinestraDi(IdProg, tit);
           if e = efNessuna then Dettaglio('finestra chiusa dopo ' + IntToStr(k div 2) + ' s');
         end;
-        if e <> efNessuna then Break;
+        if e = efAperta then Break;
+        if e = efErrore then
+        begin
+          { Spesso va in errore solo un pezzo e il programma continua (il setup di
+            Battle.net): finche' e' vivo si aspetta, poi si guarda se risponde. }
+          if errore = 0 then
+          begin
+            errore := k;
+            Dettaglio('apertura: errore Wine dopo ' + IntToStr(k div 2) + ' s, programma vivo ' +
+              BoolToStr(AltriVivi, 'si', 'no'));
+            { Con un rimedio in prova si continua a leggere quale. }
+            if AltriVivi and FErroreAtteso then Nota(I, Tr('c''è stato un errore, ma il programma è ancora vivo: aspetto...'))
+            else if AltriVivi then Dice(I, Tr('c''è stato un errore, ma il programma è ancora vivo: aspetto...'),
+              Tr('Wine segnala un errore, ma il programma è ancora vivo: gli lascio un po'' di tempo per aprirsi.'));
+          end;
+          if AltriVivi then morto := 0 else Inc(morto);
+          if morto > 6 then Break;
+          if k - errore < attesa then Continue;
+          conErrore := FinestraRisponde(IdProg);
+          FErroreAtteso := not conErrore;
+          Dettaglio('apertura: risponde dopo l''errore: ' + BoolToStr(conErrore, 'si', 'no'));
+          if conErrore then e := efAperta;
+          Break;
+        end;
+        { La scheda NVIDIA non vuole disegnare: inutile aspettare oltre. }
+        if FNvidia and (k mod 4 = 0) and not FileExists(SenzaNvidia) and
+          (PosEx('X Error of failed request', LeggiTutto(FLog), da + 1) > 0) then
+        begin
+          Dettaglio('errore driver NVIDIA');
+          Break;
+        end;
         if not p.Running then
         begin
           { Un lanciatore puo' aprirne un altro, che ci mette di piu' (CapCut). }
@@ -1680,6 +1904,7 @@ begin
       if (e = efAperta) and (manca = '') then
       begin
         Messaggio := Tr('Si è aperto') + IfThen(tit <> '', Tr(': «') + tit + Tr('»'), '') + '.';
+        if conErrore then Messaggio := Messaggio + Tr(' Se funziona, chiudi pure l''avviso di errore.');
         Exit(True);
       end;
       { Senza parametri quasi tutti escono con un codice d'errore: conta che
@@ -1700,7 +1925,8 @@ begin
     begin
       Inc(cadute);
       Dettaglio('falsa partenza ' + IntToStr(cadute));
-      Nota(I, Tr('non è partito, lo riapro...'));
+      Dice(I, Tr('non è partito, lo riapro...'),
+        Tr('Il programma si è chiuso appena aperto: lo riapro, a volte basta questo.'));
       Continue;
     end;
     ric := RicettaPer(manca, FA.Bit);
@@ -1709,13 +1935,13 @@ begin
       fatte := fatte + Ricette[ric].Id + ' ';
       Nota(I, Tr('aggiungo ') + Tr(Ricette[ric].Nome) + '...');
       UsaRicetta(ric, I);
-      Nota(I, Tr('riprovo...'));
+      Dice(I, Tr('riprovo...'), Tr('L''ho aggiunto: riapro il programma e guardo se adesso parte.'));
       Continue;
     end;
     if (c < 0) or CompPronto(c) then Break;
     Nota(I, Tr('aggiungo ') + Tr(Comp[c].Nome) + '...');
     InstallaComponente(c, I);
-    Nota(I, Tr('riprovo...'));
+    Dice(I, Tr('riprovo...'), Tr('L''ho aggiunto: riapro il programma e guardo se adesso parte.'));
   end;
   if (manca <> '') and (FA.Genere <> gPortatile) then
     { L'installazione ha gia' messo i suoi file: questo doveva darlo Windows. }
@@ -1727,6 +1953,31 @@ begin
     AMotivo := Tr('Il programma si apre ma va in errore, anche con i rimedi che conosco.')
   else
     AMotivo := Tr('Il programma non apre nessuna finestra, anche con i rimedi che conosco.');
+end;
+
+{ Un programma pesante si prova prima con la scheda NVIDIA. Se non si apre si
+  torna da soli a quella normale. }
+function TMotore.ProvaScheda(I, ASecondi: Integer; ATerminale: Boolean; out AMotivo: string): Boolean;
+begin
+  if FPesante and NvidiaPronta then
+  begin
+    FPesante := False;                // una volta basta
+    FNvidia := True;
+    Dice(I, Tr('in avvio...'), Tr('È un programma pesante: lo apro con la scheda video NVIDIA, più veloce.'));
+    Result := ProvaUna(I, ASecondi, ATerminale, AMotivo);
+    if Result then
+    begin
+      { Puo' esserci tornato avvia.sh, dopo una chiusura con errore. }
+      FNvidia := not FileExists(SenzaNvidia);
+      if FNvidia then Messaggio := Messaggio + Tr(' Usa la scheda video NVIDIA.');
+      Exit;
+    end;
+    Dettaglio('scheda NVIDIA: provata senza riuscita, resta quella normale');
+    FNvidia := False;
+    FErroreAtteso := False;
+    Dice(I, Tr('riprovo...'), Tr('Con la scheda NVIDIA non si apre: torno alla scheda video normale.'));
+  end;
+  Result := ProvaUna(I, ASecondi, ATerminale, AMotivo);
 end;
 
 { Impostazione di Wine che vale solo per questo .exe. Valore vuoto = la toglie. }
@@ -1750,8 +2001,9 @@ begin
   Result := IAPronta;
   if Result or not IAPossibile or not Assigned(Chiedi) then Exit;
   if not Chiedi(Tr('«') + FA.Nome + Tr('» è un programma difficile. Posso scaricare 2,5 GB per cercare ' +
-    'una soluzione con l''IA? Serve una volta sola e vale anche per i prossimi programmi.')) then Exit;
+    'una soluzione con l''IA? Serve una volta sola e vale anche per i prossimi programmi.'), Tr('Cerca una soluzione'), Tr('Lascia stare')) then Exit;
   d := CartellaIA;
+  Dice(I, '', Tr('Scarico l''IA che cerca le soluzioni: resta su questo computer e serve una volta sola.'));
   ForceDirectories(d + 'motore');
   if not FileExists(d + 'motore/llama-completion') then
   begin
@@ -1766,29 +2018,36 @@ begin
   if not FileExists(f) then
   begin
     Scarica(ModelloUrl, f, Tr('la ricerca'), I);
-    Nota(I, Tr('controllo...'));
+    Dice(I, Tr('controllo...'), Tr('L''IA è scaricata: controllo che il file sia integro.'));
     VerificaImpronta(f + '.parziale', ModelloImpronta, Tr('la ricerca'));
     RenameFile(f + '.parziale', f);
   end;
   Result := IAPronta;
 end;
 
-function TMotore.ChiediIA(const ARegistro, AEscluse: string): string;
-var d, q, g, o, t: string;
+{ Una domanda all'IA, che puo' rispondere solo come vuole la grammatica. }
+function TMotore.Modello(const ADomanda, AGrammatica: string; AParole: Integer): string;
+var d, q, g, o: string;
 begin
   d := CartellaIA;
   q := FDir + '/domanda.txt'; g := FDir + '/scelte.txt'; o := FDir + '/risposta.txt';
-  ScriviTutto(q, Domanda(ARegistro, AEscluse));
-  ScriviTutto(g, Grammatica(AEscluse));
+  ScriviTutto(q, ADomanda);
+  ScriviTutto(g, AGrammatica);
   Esegui('/bin/sh', ['-c', 'cd ' + Quota(d + 'motore') + ' && LD_LIBRARY_PATH=. exec timeout 180 ' +
-    './llama-completion -m ' + Quota(d + 'modello.gguf') + ' --device none -c 4096 -n 90 --temp 0 ' +
+    './llama-completion -m ' + Quota(d + 'modello.gguf') + ' --device none -c 4096 -n ' + IntToStr(AParole) + ' --temp 0 ' +
     '-no-cnv --no-display-prompt --grammar-file ' + Quota(g) + ' -f ' + Quota(q) +
     ' >' + Quota(o) + ' 2>/dev/null']);
-  t := LeggiTutto(o);
+  Result := LeggiTutto(o);
+  DeleteFile(q); DeleteFile(g); DeleteFile(o);
+end;
+
+function TMotore.ChiediIA(const ARegistro, AEscluse: string): string;
+var t: string;
+begin
+  t := Modello(Domanda(ARegistro, AEscluse), Grammatica(AEscluse), 90);
   Result := Risposta(t);
   ScriviTutto(FLog, LeggiTutto(FLog) + LineEnding + 'IA, letto:' + LineEnding + ARegistro +
     LineEnding + 'IA, risposta: ' + Trim(t) + LineEnding);
-  DeleteFile(q); DeleteFile(g); DeleteFile(o);
 end;
 
 { Il programma riceve una copia sua dell'ambiente. Chi chiama la butta se non
@@ -1805,6 +2064,7 @@ begin
     end;
   { Un tentativo interrotto puo' averne lasciata una a meta'. }
   if DirectoryExists(Privato) then EliminaPerSempre(Privato);
+  Spazio(Comune);
   ForceDirectories(Privato);
   UsaPrefisso(Privato);         // da qui, se qualcosa va storto, si butta
   if Esegui('cp', ['-a', '--reflink=auto', '--', Comune + '/.', Privato]) <> 0 then
@@ -1899,6 +2159,7 @@ procedure TMotore.PreparaAccess(I: Integer);
 var f: string; n: Integer;
 begin
   if AccessPronto or (FA.Bit <> 32) then Exit;
+  Dice(I, '', Tr('Aggiungo il motore degli archivi Access: senza, il programma non può leggere i suoi dati.'));
   Strumento('cabextract');
   f := Pacco('MDAC_TYP.EXE', MdacUrl, MdacImpronta);
   f := Pacco('Jet40SP8_9xNT.exe', JetUrl, JetImpronta);
@@ -1926,6 +2187,7 @@ end;
 procedure TMotore.PreparaNetVero(I: Integer);
 begin
   if LeggiIni(FPrefix + '/ambiente.ini', 'componenti', 'net48') = '1' then Exit;
+  Dice(I, '', Tr('Aggiungo il .NET originale di Microsoft, che serve a questo programma. È la parte più lunga: può volerci qualche minuto.'));
   Strumento('cabextract');
   PrendiRicette(I);
   Nota(I, Tr('preparo...'));
@@ -1933,7 +2195,7 @@ begin
   Esegui('timeout', ['30', 'wineserver', '-w']);
   LibrerieVere;
   Nota(I, Tr('scarico e installo, può volerci qualche minuto...'));
-  if Esegui('sh', [Cache + 'winetricks-' + WTVersione, '-q', 'dotnet48']) <> 0 then
+  if MettiRicetta('dotnet48') <> 0 then
     raise EStop.Create(Tr('Non sono riuscito ad aggiungere il .NET di Microsoft. Controlla la connessione e riprova.'));
   Wine(['winecfg', '-v', 'win10']);
   Esegui('timeout', ['30', 'wineserver', '-w']);
@@ -1955,10 +2217,10 @@ begin
 end;
 
 { La copia privata dell'ambiente passa al Wine piu' recente. }
-procedure TMotore.NuovoWine(I: Integer);
+procedure TMotore.NuovoWine(I: Integer; const AVer: string);
 var a: string;
 begin
-  ScriviIniIn(Privato + '/ambiente.ini', 'ambiente', 'wine', WineRimedio);
+  ScriviIniIn(Privato + '/ambiente.ini', 'ambiente', 'wine', AVer);
   UsaPrefisso(Privato);
   { Erano collegamenti alle librerie dell'altra versione: Wine li rifa'. }
   Esegui('find', [Privato + '/drive_c/windows', '-type', 'l', '-delete']);
@@ -1974,7 +2236,7 @@ begin
   Alleggerisci(Privato + '/drive_c/windows/system32/', 64);
   Alleggerisci(Privato + '/drive_c/windows/syswow64/', 32);
   { Ogni Wine vuole il suo supporto .NET. }
-  if CompPronto(cMono) then
+  if (AVer <> WineGiochi) and CompPronto(cMono) then
   begin
     ScriviIniIn(Privato + '/ambiente.ini', 'componenti', Comp[cMono].Id, '0');
     InstallaComponente(cMono, I);
@@ -1991,15 +2253,17 @@ begin
   sec := 40;
   if RicettaProgramma(FExe) >= 0 then sec := 90;
   { La protezione dei file in rete c'e' solo nel Wine principale. }
-  if (FPrefix <> Comune) or (FBase = WineRimedio) or not WineAdatto or
+  if (FPrefix <> Comune) or (FBase = WineRimedio) or (FBase = WineGiochi) or not WineAdatto or
     (FileIni('rete', 'disco', '') <> '') then Exit;
   exe := FExe; cart := FCartella;
   try
     try
+      Dice(I, Tr('provo una soluzione, può volerci qualche minuto'), Tr('Provo con una versione più recente di Wine, che fa funzionare più programmi. Può volerci qualche minuto.'));
       PrendiWine(WineRimedio, I);
-      Nota(I, Tr('provo una soluzione, può volerci qualche minuto'));
+      Dice(I, Tr('provo una soluzione, può volerci qualche minuto'), Tr('Preparo un ambiente Windows solo per questo programma, con il Wine più recente. Può volerci qualche minuto.'));
       Stacca;
-      NuovoWine(I);
+      NuovoWine(I, WineRimedio);
+      Dice(I, Tr('riprovo...'), Tr('Riapro il programma con il Wine più recente e guardo se adesso parte.'));
       Result := ProvaUna(I, sec, ATerminale, altro);
       if Result then
       begin
@@ -2053,6 +2317,27 @@ begin
   Result := Riassunto(Copy(LeggiTutto(FLog), da + 1, MaxInt));
 end;
 
+{ Come si chiama, per l'utente, una ricetta scelta dall'IA. }
+function NomeCura(const AId: string): string;
+begin
+  case AId of
+    'd3dx9': Result := Tr('le librerie grafiche dei giochi (DirectX 9)');
+    'd3dcompiler_47': Result := Tr('il pezzo di DirectX che prepara gli effetti grafici');
+    'dxvk': Result := Tr('una grafica più veloce, che usa la scheda video');
+    'vcrun2022': Result := 'Microsoft Visual C++ 2015-2022';
+    'msxml3', 'msxml6': Result := Tr('il lettore di file XML di Microsoft');
+    'gdiplus': Result := Tr('il disegno delle scritte di Windows');
+    'corefonts': Result := Tr('i caratteri originali di Windows');
+    'riched20': Result := Tr('le caselle di testo di Windows');
+    'quartz': Result := Tr('il lettore audio e video di Windows');
+    'xact': Result := Tr('l''audio dei giochi');
+    'dotnet48': Result := Tr('il .NET completo di Microsoft');
+    'ie8': Result := Tr('le pagine web di Internet Explorer 8');
+  else
+    Result := AId;
+  end;
+end;
+
 { Ultima possibilita'. Il programma riceve una copia sua dell'ambiente, cosi' le
   cure forti non toccano gli altri; se non servono, la copia si butta. }
 function TMotore.CuraIA(I: Integer; ATerminale: Boolean): Boolean;
@@ -2067,13 +2352,13 @@ begin
     for giro := 1 to 3 do
     begin
       { Un avvio con i messaggi che il programma mostra all'utente. }
-      Nota(I, Tr('cerco una soluzione...'));
+      Dice(I, Tr('cerco una soluzione...'), Tr('Apro il programma e leggo gli errori che lascia, per capire che cosa gli manca.'));
       reg := ErroriDaVivo;
       cura := Certa(reg, fatte);
       if cura = '' then
       begin
         if not PreparaIA(I) then Break;
-        Nota(I, Tr('cerco una soluzione...'));
+        Dice(I, Tr('cerco una soluzione...'), Tr('L''IA legge gli errori per capire quale pezzo manca. Lavora su questo computer: può metterci qualche minuto.'));
         cura := ChiediIA(reg, fatte);
       end;
       if cura = '' then Break;
@@ -2083,9 +2368,11 @@ begin
         if not propria then Stacca;
         LibrerieVere;
       end;
+      Dice(I, Tr('provo una soluzione, può volerci qualche minuto'),
+        Tr('Aggiungo ') + NomeCura(cura) + Tr('. Può volerci qualche minuto.'));
       PrendiRicette(I);
-      Nota(I, Tr('provo una soluzione, può volerci qualche minuto'));
-      if Esegui('sh', [Cache + 'winetricks-' + WTVersione, '-q', cura]) <> 0 then Continue;
+      if MettiRicetta(cura) <> 0 then Continue;
+      Dice(I, Tr('riprovo...'), Tr('L''ho aggiunto: riapro il programma e guardo se adesso parte.'));
       if ProvaUna(I, 40, ATerminale, altro) then
       begin
         ScriviIni('programma', 'cura', Trim(fatte));
@@ -2112,25 +2399,26 @@ begin
   for p in Passi do
     if p.Stato = stInCorso then
     begin
-      case p.Tipo of
-        tpWine: if FBase = '' then Result := Tr('Preparo il computer: serve la tua password')
-          else Result := Tr('Preparo tutto il necessario');
-        tpAmbiente: Result := Tr('Preparo tutto il necessario');
-        tpCopia: Result := Tr('Copio il programma');
-        tpComponente, tpRicetta, tpAccess, tpNetVero: Result := Tr('Aggiungo quello che manca');
-        tpInstalla: Result := Tr('Segui le finestre del programma');
-        tpProva: Result := Tr('Controllo che funzioni');
+      if p.Spiega <> '' then Result := p.Spiega
+      else case p.Tipo of
+        tpWine: if FBase = '' then Result := Tr('Installo Wine, che fa funzionare i programmi Windows su questo computer: serve la tua password.')
+          else Result := Tr('Prendo Wine, che fa funzionare i programmi Windows su questo computer. Succede solo la prima volta.');
+        tpAmbiente: if p.Testo = Tr('Uso l''ambiente Windows già pronto') then
+            Result := Tr('Uso l''ambiente Windows già pronto, lo stesso degli altri tuoi programmi.')
+          else Result := Tr('Creo l''ambiente dove vivranno i tuoi programmi Windows, con le sue cartelle e i suoi caratteri. Succede solo la prima volta.');
+        tpCopia: Result := Tr('Faccio una copia del programma e lavoro su quella: il file che mi hai dato non cambia.');
+        tpRete: Result := Tr('Collego la cartella di rete dove si trova il programma.');
+        tpComponente, tpRicetta, tpAccess, tpNetVero: Result := Tr('Aggiungo un pezzo di Windows che serve a questo programma.');
+        tpInstalla: Result := Tr('È partita l''installazione del programma: rispondi alle sue finestre. Quando finisce, continuo io.');
+        tpProva: Result := Tr('Apro il programma e guardo se la sua finestra resta aperta. La prima volta può metterci un po''.');
         tpValuta: Result := UpperCase(Copy(p.Nota, 1, 1)) + Copy(p.Nota, 2, MaxInt);
-        tpMenu: Result := {$IFDEF DARWIN}Tr('Lo metto nell''elenco'){$ELSE}Tr('Lo metto nel menu'){$ENDIF};
+        tpMenu: Result := {$IFDEF DARWIN}Tr('Aggiungo il programma all''elenco dei tuoi programmi, con la sua icona.'){$ELSE}Tr('Aggiungo il programma al menu delle applicazioni, con la sua icona.'){$ENDIF};
         tpLinux: if Linux.Modo <> mWeb then
-            Result := Tr('Installo la versione per Linux: può volerci qualche minuto')
-          else Result := Tr('Lo metto nel menu');
+            Result := Tr('Installo la versione per Linux, fatta apposta per questo sistema: può volerci qualche minuto.')
+          else Result := Tr('Aggiungo il sito al menu delle applicazioni, come se fosse un programma.');
       end;
-      if p.Tipo = tpValuta then Exit;
-      if StartsStr(Tr('scarico...'), p.Nota) and (p.Tipo = tpProva) then
-        Result := Tr('Non è facile: scarico quello che serve,') + Copy(p.Nota, Length(Tr('scarico...')) + 1, 99)
-      else if StartsStr(Tr('scarico...'), p.Nota) then Result := Result + ': ' + p.Nota
-      else if Pos(Tr('soluzione'), p.Nota) > 0 then Result := Tr('Non è facile: ') + p.Nota;
+      if StartsStr(Tr('scarico...'), p.Nota) then
+        Result := Result + ' ' + UpperCase(Copy(p.Nota, 1, 1)) + Copy(p.Nota, 2, MaxInt) + '.';
     end;
 end;
 
@@ -2177,29 +2465,30 @@ end;
 function TMotore.ProvaRicetta(I: Integer; ATerminale: Boolean; out AMotivo: string): Boolean;
 begin
   repeat
-    Result := ProvaUna(I, 90, ATerminale, AMotivo);
+    Result := ProvaScheda(I, 90, ATerminale, AMotivo);
     if Result or not Assigned(NonAperto) then Exit;
-    Nota(I, Tr('il programma non si è aperto.'));
+    Dice(I, Tr('il programma non si è aperto.'), Tr('Il programma non si è aperto: scegli tu se riprovare.'));
     case NonAperto() of
       mgNo: Exit;
       mgBasta: raise EStop.Create(Tr('Interrotto.'));
     end;
-    Nota(I, Tr('riapro il programma...'));
+    Dice(I, Tr('riapro il programma...'), Tr('Riapro il programma e guardo se la sua finestra resta aperta.'));
   until False;
 end;
 
 procedure TMotore.Prova(I: Integer);
 var terminale, ricetta: Boolean; an: TAnalisi; d, tit, motivo, altro, exe, cart: string; w: Integer;
 
-  function Con(const ANota, ADetto: string): Boolean;
+  function Con(const ANota, ASpiega, ADetto: string): Boolean;
   begin
-    Nota(I, ANota);
+    Dice(I, ANota, ASpiega);
     Result := ProvaUna(I, 40, terminale, altro);
     if Result then Messaggio := Messaggio + ' ' + ADetto;
   end;
 
 begin
   terminale := FA.Terminale;
+  FPesante := FA.Pesante or (FBase = WineGiochi);
   if FA.Genere <> gPortatile then
   begin
     { Il programma installato puo' avere esigenze diverse dal suo setup. }
@@ -2207,6 +2496,7 @@ begin
     try
       an.Leggi(FExe);
       terminale := an.Terminale;
+      FPesante := an.Pesante or (FBase = WineGiochi);
       if an.Bit > 0 then FA.Bit := an.Bit;
       if an.DotNetFramework and not MonoDiSistema(VersioneDi(FPrefix)) then InstallaComponente(cMono, I);
       if an.DotNetModerno <> '' then
@@ -2235,6 +2525,12 @@ begin
       if FinestraDi(IdProg, tit, ExtractFileName(FExe)) = efAperta then
       begin
         if ricetta then Break;
+        { Dalla prossima volta: se va male, ci pensa avvia.sh. }
+        if FPesante and NvidiaPronta then
+        begin
+          FNvidia := True;
+          ScriviLancio;
+        end;
         Messaggio := Tr('Si è aperto') + IfThen(tit <> '', Tr(': «') + tit + Tr('»'), '') + '.';
         Exit;
       end;
@@ -2244,7 +2540,7 @@ begin
 
   { Quello aperto dal setup non ha ancora la ricetta: si chiude e si riapre. }
   if ricetta then ChiudiProgramma(IdProg);
-  Nota(I, Tr('in avvio...'));
+  Dice(I, Tr('in avvio...'), Tr('Apro il programma e guardo se la sua finestra resta aperta. La prima volta può metterci un po''.'));
   {$IFDEF DARWIN}
   w := RicettaProgramma(FExe);
   if (w >= 0) and RicetteProgrammi[w].Subito and (RicetteProgrammi[w].Tipo = trWine) then
@@ -2263,7 +2559,7 @@ begin
     if ProvaRicetta(I, terminale, motivo) then Exit;
     TogliRicettaProgramma;
   end;
-  if ProvaUna(I, 90, terminale, motivo) then Exit;
+  if ProvaScheda(I, 90, terminale, motivo) then Exit;
 
   { Wine dice quale pezzo ha cercato: se e' il motore di Access, lo aggiungo. }
   if not AccessPronto and (FA.Bit = 32) and
@@ -2271,6 +2567,7 @@ begin
      (Pos('{dee35070-506b-11cf-b1aa-00aa00b8de95}', LowerCase(LeggiTutto(FLog))) > 0)) then
   begin
     PreparaAccess(I);
+    Dice(I, Tr('riprovo...'), Tr('L''ho aggiunto: riapro il programma e guardo se adesso parte.'));
     if ProvaUna(I, 90, terminale, motivo) then Exit;
   end;
 
@@ -2280,7 +2577,9 @@ begin
     exe := FExe; cart := FCartella;
     FExe := FA.FilePath;
     FCartella := ExtractFilePath(FExe);
-    if Con(Tr('provo dalla sua cartella...'), Tr('Usa altri file della sua cartella: non spostarla.')) then Exit;
+    if Con(Tr('provo dalla sua cartella...'),
+      Tr('Da solo non si apre: lo provo nella sua cartella, dove ci sono gli altri suoi file.'),
+      Tr('Usa altri file della sua cartella: non spostarla.')) then Exit;
     FExe := exe; FCartella := cart;
   end;
   Dettaglio(motivo);
@@ -2288,20 +2587,27 @@ begin
   if motivo[1] = '!' then raise EStop.Create(Copy(motivo, 2, MaxInt));
 
   Rimedio('', 'Version', 'win7');
-  if Con(Tr('provo come su Windows 7...'), Tr('Rimedio usato: crede di essere su Windows 7.')) then Exit;
+  if Con(Tr('provo come su Windows 7...'),
+      Tr('Non si è ancora aperto. Gli faccio credere di essere su Windows 7: a certi programmi basta questo.'),
+      Tr('Rimedio usato: crede di essere su Windows 7.')) then Exit;
   Rimedio('', 'Version', 'winxp64');
-  if Con(Tr('provo come su Windows XP...'), Tr('Rimedio usato: crede di essere su Windows XP.')) then Exit;
+  if Con(Tr('provo come su Windows XP...'),
+      Tr('Con Windows 7 non è bastato: provo con Windows XP, adatto ai programmi più vecchi.'),
+      Tr('Rimedio usato: crede di essere su Windows XP.')) then Exit;
   Rimedio('', 'Version', '');
 
   Rimedio('\Direct3D', 'renderer', 'gdi');
-  if Con(Tr('provo con una grafica più semplice...'), Tr('Rimedio usato: grafica semplificata.')) then Exit;
+  if Con(Tr('provo con una grafica più semplice...'),
+      Tr('Provo una grafica più semplice, senza scheda video: aiuta quando la finestra non riesce a comparire.'),
+      Tr('Rimedio usato: grafica semplificata.')) then Exit;
   Rimedio('\Direct3D', 'renderer', '');
 
   if not CompPronto(0) then
   begin
     Nota(I, Tr('aggiungo ') + Tr(Comp[0].Nome) + '...');
     InstallaComponente(0, I);
-    if Con(Tr('riprovo...'), Tr('Rimedio usato: ') + Tr(Comp[0].Nome) + '.') then Exit;
+    if Con(Tr('riprovo...'), Tr('L''ho aggiunto: riapro il programma e guardo se adesso parte.'),
+      Tr('Rimedio usato: ') + Tr(Comp[0].Nome) + '.') then Exit;
   end;
   if WinePiuNuovo(I, terminale) then Exit;
   if CuraIA(I, terminale) then Exit;
@@ -2507,16 +2813,40 @@ begin
 end;
 
 procedure TMotore.MettiPacchetto;
-var r: Integer; f, s, e: string;
+var r: Integer; f, s, e, che: string;
 begin
-  { --no-remove: se per metterlo bisognasse togliere altro, si rinuncia. }
+  che := Linux.Id;
+  if Linux.Modo = mFile then che := Linux.Url;
+  { --no-remove: se per metterlo bisognasse togliere altro, si rinuncia. Le
+    impostazioni cambiate dall'utente restano le sue. }
   r := Esegui('pkexec', ['env', 'DEBIAN_FRONTEND=noninteractive', 'apt-get', 'install', '-y',
-    '--no-remove', '--', Linux.Id]);
+    '-o', 'Dpkg::Options::=--force-confdef', '-o', 'Dpkg::Options::=--force-confold',
+    '--no-remove', '--', che]);
   if (r = 126) or (r = 127) then
     raise EStop.Create(Tr('Senza la password del computer non posso installarlo.'));
-  f := VoceSistema(Linux.Voce);
+  {$IFNDEF DARWIN}
+  if Linux.Modo = mFile then f := VoceDelPacchetto(Linux.Id)
+  else {$ENDIF} f := VoceSistema(Linux.Voce);
+  if (r <> 0) and (Linux.Modo = mFile) then
+    raise EStop.Create(Tr('L''installazione del .deb non è riuscita. Nei Dettagli c''è il motivo.'));
+  if (r = 0) and (f = '') and (Linux.Modo = mFile) then
+  begin
+    { Senza voce di menu non c'e' niente da aprire: resta nell'elenco, per
+      poterlo disinstallare. }
+    FA.Nome := Linux.Nome;
+    ScriviIni('programma', 'nome', FA.Nome);
+    ScriviIni('programma', 'pacchetto', Linux.Id);
+    ScriviIni('programma', 'tipo', 'pacchetto');
+    DeleteFile(FDir + '/avvia.sh');
+    Exit;
+  end;
   if (r <> 0) or (f = '') then
     raise EStop.Create(Tr('Non riesco a installare la versione per Linux. Controlla la connessione, poi riprova.'));
+  if (Linux.Modo = mFile) and (Linux.Icona <> '') then
+  begin
+    FImmagine := Linux.Icona;
+    TThread.Synchronize(nil, @SvgInPng);
+  end;
   e := '';
   for s in SplitString(LeggiTutto(f), #10) do
     if StartsStr('Exec=', s) then begin e := Trim(Copy(s, 6, MaxInt)); Break; end;
@@ -2564,6 +2894,11 @@ end;
 procedure TMotore.ProvaLinux;
 var p: TProcess; k: Integer;
 begin
+  if not FileExists(FDir + '/avvia.sh') then
+  begin
+    Messaggio := Tr('È installato. Non ha una voce di menu: si usa dal terminale, o serve ad altri programmi.');
+    Exit;
+  end;
   p := TProcess.Create(nil);
   try
     p.Executable := '/bin/sh';
@@ -2597,7 +2932,9 @@ type
   end;
 
 const
-  RimediNoti: array[0..15] of TRimedioSintomo = (
+  RimediNoti: array[0..29] of TRimedioSintomo = (
+    { La prima. Se il programma la usa gia', il rimedio e' farne a meno. }
+    (Sintomi: [siLento, siNero]; Tipo: trNvidia; Testo: 'Scheda video NVIDIA'; A: ''; B: ''; C: ''; Mac: False),
     (Sintomi: [siCaratteri]; Tipo: trCaratteri; Testo: 'Caratteri semplici al posto di quelli del sistema';
      A: ''; B: ''; C: ''; Mac: True),
     (Sintomi: [siCaratteri]; Tipo: trWinetricks; Testo: 'Caratteri originali di Windows'; A: 'corefonts'; B: ''; C: ''; Mac: True),
@@ -2615,8 +2952,25 @@ const
     (Sintomi: [siAltro]; Tipo: trIA; Testo: 'Soluzione cercata dall''assistente'; A: ''; B: ''; C: ''; Mac: False),
     (Sintomi: [siNero, siMuto, siCaratteri, siLento, siAltro]; Tipo: trWine; Testo: 'Una versione più recente di Wine'; A: ''; B: ''; C: ''; Mac: True),
     (Sintomi: [siLento, siAltro]; Tipo: trRegistro; Testo: 'Si comporta come su Windows 7'; A: ''; B: 'Version'; C: 'win7'; Mac: True),
+    { Il Wine dei giochi serve anche a certi programmi normali. Se e' gia'
+      scaricato, PianificaRimedi lo mette fra i primi. }
+    (Sintomi: [siNero, siMuto, siCaratteri, siLento, siAltro]; Tipo: trProton; Testo: 'Proton, il Wine fatto per i giochi'; A: ''; B: ''; C: ''; Mac: False),
     { Per ultima, quando gli altri non sono serviti: puo' chiedere di scaricare 2,5 GB. }
-    (Sintomi: [siNero, siMuto, siCaratteri, siLento]; Tipo: trIA; Testo: 'Soluzione cercata dall''assistente'; A: ''; B: ''; C: ''; Mac: False));
+    (Sintomi: [siNero, siMuto, siCaratteri, siLento]; Tipo: trIA; Testo: 'Soluzione cercata dall''assistente'; A: ''; B: ''; C: ''; Mac: False),
+    { Solo se lo dice una ricetta o chi ha gia' avuto quel difetto. }
+    (Sintomi: []; Tipo: trWinetricks; Testo: 'Librerie di Visual C++ 6'; A: 'mfc42'; B: ''; C: ''; Mac: True),
+    (Sintomi: []; Tipo: trWinetricks; Testo: 'Supporto per Visual Basic 6'; A: 'vb6run'; B: ''; C: ''; Mac: True),
+    (Sintomi: []; Tipo: trWinetricks; Testo: 'Il .NET completo di Microsoft'; A: 'dotnet48'; B: ''; C: ''; Mac: True),
+    (Sintomi: []; Tipo: trWinetricks; Testo: 'Microsoft Visual C++ 2013'; A: 'vcrun2013'; B: ''; C: ''; Mac: True),
+    (Sintomi: []; Tipo: trWinetricks; Testo: 'Microsoft Visual C++ 2015-2022'; A: 'vcrun2022'; B: ''; C: ''; Mac: True),
+    (Sintomi: []; Tipo: trWinetricks; Testo: 'Lettore di file XML di Microsoft (3)'; A: 'msxml3'; B: ''; C: ''; Mac: True),
+    (Sintomi: []; Tipo: trWinetricks; Testo: 'Lettore di file XML di Microsoft (6)'; A: 'msxml6'; B: ''; C: ''; Mac: True),
+    (Sintomi: []; Tipo: trWinetricks; Testo: 'Effetti grafici di DirectX'; A: 'd3dcompiler_47'; B: ''; C: ''; Mac: True),
+    (Sintomi: []; Tipo: trWinetricks; Testo: 'Pulsanti ed elenchi di Windows'; A: 'comctl32'; B: ''; C: ''; Mac: True),
+    (Sintomi: []; Tipo: trWinetricks; Testo: 'Lettore XML leggero di Windows'; A: 'xmllite'; B: ''; C: ''; Mac: True),
+    (Sintomi: []; Tipo: trWinetricks; Testo: 'Aggiornamenti a pezzi di Windows'; A: 'mspatcha'; B: ''; C: ''; Mac: True),
+    { Che cosa ha funzionato per altri: ne prova fino a tre, uno alla volta. }
+    (Sintomi: [siNero, siMuto, siCaratteri, siLento, siAltro]; Tipo: trWeb; Testo: 'Soluzioni trovate sul web da altri utenti'; A: ''; B: ''; C: ''; Mac: False));
 
   {$IFDEF DARWIN}
   { Le versioni nuove di DXVK vogliono funzioni che il Mac non ha. }
@@ -2637,15 +2991,60 @@ begin
     (RimediNoti[K].B = RicetteProgrammi[n].B) and (RimediNoti[K].C = RicetteProgrammi[n].C);
 end;
 
-procedure TMotore.PianificaRimedi(const P: TProgramma; ASintomo: TSintomo);
-var k, n, primo: Integer; messa: string;
+{ La riga di RimediNoti con quel nome nei file delle ricette, o -1. }
+function RigaRimedio(const R: TRicettaProgramma): Integer;
+begin
+  for Result := 0 to High(RimediNoti) do
+    if (RimediNoti[Result].Tipo = R.Tipo) and (RimediNoti[Result].A = R.A) and (RimediNoti[Result].B = R.B) and
+      (RimediNoti[Result].C = R.C) then Exit;
+  Result := -1;
+end;
 
-  function Adatto(K: Integer): Boolean;
+function RigaDiNome(const ANome: string): Integer;
+var n: TNomeRimedio; r: TRicettaProgramma;
+begin
+  Result := -1;
+  for n in NomiRimedi do
+    if n.Nome = ANome then
+    begin
+      r := Default(TRicettaProgramma);
+      r.Tipo := n.Tipo; r.A := n.A; r.B := n.B; r.C := n.C;
+      Exit(RigaRimedio(r));
+    end;
+end;
+
+{ Il contrario: come si scrive nei file, o ''. }
+function NomeDiRiga(K: Integer): string;
+var n: TNomeRimedio;
+begin
+  Result := '';
+  for n in NomiRimedi do if RigaDiNome(n.Nome) = K then Exit(n.Nome);
+end;
+
+function TMotore.Adatto(K: Integer; ASintomo: TSintomo): Boolean;
+begin
+  {$IFDEF DARWIN} if not RimediNoti[K].Mac then Exit(False); {$ENDIF}
+  { Proton ha gia' la sua grafica veloce, e un altro Wine non lo sostituisce. }
+  if (RimediNoti[K].Tipo in [trDxvk, trWine]) and (VersioneDi(FPrefix) = WineGiochi) then Exit(False);
+  { Una cartella di rete la vede solo il Wine principale. }
+  if RimediNoti[K].Tipo = trProton then
+    Exit((VersioneDi(FPrefix) <> WineGiochi) and (FileIni('rete', 'disco', '') = '') and ProtonAdatto);
+  if RimediNoti[K].Tipo = trNvidia then Exit(FNvidia or ((ASintomo = siLento) and NvidiaPronta));
+  Result := ((RimediNoti[K].Tipo <> trIA) or IAPronta or IAPossibile) and
+    ((RimediNoti[K].Tipo <> trWine) or (WineAdatto and (VersioneDi(FPrefix) <> WineRimedio) and
+      (FileIni('rete', 'disco', '') = '')));
+end;
+
+procedure TMotore.PianificaRimedi(const P: TProgramma; ASintomo: TSintomo);
+var k, n: Integer; messa: string; presto: Boolean; messi: set of Byte; note: TIndici; marca: TMarca;
+
+  procedure Metti(K: Integer);
   begin
-    {$IFDEF DARWIN} if not RimediNoti[K].Mac then Exit(False); {$ENDIF}
-    Result := ((RimediNoti[K].Tipo <> trIA) or IAPronta or IAPossibile) and
-      ((RimediNoti[K].Tipo <> trWine) or (WineAdatto and (VersioneDi(FPrefix) <> WineRimedio) and
-        (FileIni('rete', 'disco', '') = '')));
+    if (K in messi) or not Adatto(K, ASintomo) then Exit;
+    Include(messi, K);
+    if (RimediNoti[K].Tipo = trNvidia) and FNvidia then
+      Aggiungi(tpValuta, Tr('Scheda video normale, al posto della NVIDIA'), K)
+    else Aggiungi(tpValuta, Tr(RimediNoti[K].Testo), K);
   end;
 
 begin
@@ -2659,31 +3058,127 @@ begin
   FCartella := ExtractFilePath(FExe);
   FBase := P.Wine;
   FSintomo := ASintomo;
+  FNvidia := ConNvidia(FDir);
+  FNvidiaPrima := FNvidia;
   LeggiRete;
   if StartsStr(Privato + '/', FExe) then UsaPrefisso(Privato) else UsaPrefisso(Comune);
-  { Se per questo programma la soluzione e' nota, e' la prima; se c'e' gia', non
-    si riprova. }
-  primo := -1;
-  n := RicettaProgramma(FExe);
-  if (n >= 0) and ((RicetteProgrammi[n].Sintomo = ASintomo)
-    { Un Wine che si blocca puo' sembrare qualunque guasto. }
-    {$IFDEF DARWIN} or (RicetteProgrammi[n].Tipo = trWine) {$ENDIF}) then
-    for k := 0 to High(RimediNoti) do
-      if (primo < 0) and DiRicetta(k) and Adatto(k) then primo := k;
+  { Se per questo programma la soluzione e' nota, si comincia da li': prima le
+    confermate, poi le altre. Quella che c'e' gia' non si riprova. }
+  messi := [];
   messa := FileIni('programma', 'ricetta', '');
   if messa = '1' then messa := 'finestra-a-parte';      // scritto dai primi Travaso 0.9.0.1
-  if (primo >= 0) and (messa <> NomeRimedio(RicetteProgrammi[n])) then
-    Aggiungi(tpValuta, Tr(RimediNoti[primo].Testo), primo);
+  k := RigaDiNome(messa);
+  if k >= 0 then Include(messi, k);
+  if FNvidia then marca := maNvidia else marca := MarcaScheda;
+  note := RicettePer(FExe, ASintomo, marca);
+  for n in note do
+  begin
+    k := RigaRimedio(RicetteProgrammi[n]);
+    if k >= 0 then Metti(k);
+  end;
+  { Proton gia' scaricato non costa niente: subito dopo le soluzioni note e la
+    scheda NVIDIA. Se no va in fondo, perche' pesa 775 MB. }
+  presto := TrovaWine(WineGiochi) <> '';
   for k := 0 to High(RimediNoti) do
   begin
     if not (ASintomo in RimediNoti[k].Sintomi) then Continue;
-    if (k = primo) or not Adatto(k) then Continue;
-    Aggiungi(tpValuta, Tr(RimediNoti[k].Testo), k);
+    if presto and (RimediNoti[k].Tipo <> trNvidia) then
+    begin
+      presto := False;
+      for n := 0 to High(RimediNoti) do if RimediNoti[n].Tipo = trProton then Metti(n);
+    end;
+    { Sul web solo se manca la ricetta, e se l'utente non ha detto di no. }
+    if (RimediNoti[k].Tipo = trWeb) and (not RicercaWeb or (note <> nil) or (NomeDaCercare(P.Nome) = '') or (CercaSulWeb = 'no') or
+      (Trova('curl') = '')) then Continue;
+    Metti(k);
   end;
 end;
 
+{ Una pagina, con due secondi di pausa dalla precedente. Resta da parte un mese. }
+function TMotore.PaginaWeb(const AUrl: string): string;
+var f, d: string; c: Char; h: QWord; e: TDateTime;
+begin
+  Result := '';
+  { Un numero breve dall'indirizzo, per il nome del file. }
+  h := QWord($CBF29CE484222325);
+  {$PUSH}{$Q-}{$R-}
+  for c in AUrl do h := (h xor Ord(c)) * QWord($100000001B3);
+  {$POP}
+  d := Cache + 'web/';
+  ForceDirectories(d);
+  f := d + IntToHex(h, 16) + '.html';
+  if FileExists(f) and FileAge(f, e) and (Now - e < 30) then Exit(LeggiTutto(f));
+  while GetTickCount64 - FPagina < 2000 do
+  begin
+    Sleep(100);
+    if Annullato then raise EStop.Create(Tr('Interrotto.'));
+  end;
+  { Niente nome di Travaso o del computer: solo la richiesta. }
+  if Esegui('curl', ['-q', '-fsS', '--compressed', '--proto', '=https', '--max-time', '30', '--max-filesize', '4000000',
+    '-A', 'ricerca-rimedi-wine/0.1', '-o', f + '.parziale', '--', AUrl]) = 0 then
+  begin
+    RenameFile(f + '.parziale', f);
+    Result := LeggiTutto(f);
+  end
+  else DeleteFile(f + '.parziale');
+  FPagina := GetTickCount64;
+end;
+
+{ I rimedi che hanno aiutato altri con questo programma, dal migliore, senza
+  quelli gia' provati. }
+function TMotore.CercaNelWeb(I: Integer): TMenzioni;
+var nome, w: string; tutte: TMenzioni; m: TMenzione; k, j: Integer; gia: Boolean; r: string;
+begin
+  Result := nil;
+  if not RicercaWeb then Exit;
+  nome := NomeDaCercare(FA.Nome);
+  if CercaSulWeb = '' then
+  begin
+    if not Assigned(Chiedi) then Exit;
+    if Chiedi(Format(Tr('Posso cercare sul web se altri hanno già risolto? Leggo l''archivio pubblico delle segnalazioni di Wine e mando solo il nome del programma: «%s». Mai i messaggi d''errore, le tue cartelle o il tuo nome. Te lo chiedo una volta sola: poi puoi cambiare idea nelle opzioni.'), [nome]),
+      Tr('Cerca'), Tr('No, grazie')) then MettiCercaSulWeb('si')
+    else MettiCercaSulWeb('no');
+  end;
+  if CercaSulWeb <> 'si' then Exit;
+  FCercato := True;
+  Dice(I, Tr('cerco sul web...'), Format(Tr('Cerco «%s» fra le segnalazioni di altri utenti. Leggo poche pagine e senza fretta: ci vuole circa mezzo minuto.'), [nome]));
+  w := VersioneDi(FPrefix);
+  if w = WineGiochi then w := '11.0';
+  tutte := CercaMenzioni(nome, FSintomo, w, @PaginaWeb);
+  r := '';
+  for m in tutte do
+  begin
+    k := RigaDiNome(m.Rimedio);
+    if (k < 0) or not Adatto(k, FSintomo) then Continue;
+    gia := False;
+    for j := 0 to I - 1 do if Passi[j].Comp = k then gia := True;
+    if RimediNoti[k].Tipo = trWinetricks then
+    begin
+      if (Pos(' ' + RimediNoti[k].A + ' ', FCure) > 0) or
+        (LeggiIni(FPrefix + '/ambiente.ini', 'ricette', RimediNoti[k].A) = '1') or
+        ((RimediNoti[k].A = 'dotnet48') and (LeggiIni(FPrefix + '/ambiente.ini', 'componenti', 'net48') = '1')) then gia := True;
+    end
+    else if (RimediNoti[k].Tipo = trDxvk) and (Pos(' dxvk ', FCure) > 0) then gia := True;
+    if gia then begin r := r + m.Rimedio + ': gia'' provato' + LineEnding; Continue; end;
+    SetLength(Result, Length(Result) + 1);
+    Result[High(Result)] := m;
+  end;
+  { Senza IA nessun giudizio: valgono tutti "non chiaro", dal piu' citato. }
+  if IAPronta and (Result <> nil) then
+  begin
+    Dice(I, Tr('cerco una soluzione...'), Tr('Ho trovato qualcosa: l''IA legge i messaggi e capisce che cosa ha funzionato davvero. Lavora su questo computer.'));
+    for j := 0 to High(Result) do
+      Result[j].Verdetto := VerdettoWeb(Modello(DomandaWeb(nome, Result[j]), GrammaticaWeb, 8));
+  end;
+  for m in Result do r := r + m.Rimedio + ': ' + IntToStr(Ord(m.Verdetto)) + ', ' + m.Link + LineEnding;
+  Dettaglio('Web, ' + nome + LineEnding + r);
+  Ordina(Result);
+  if Length(Result) > 3 then SetLength(Result, 3);
+end;
+
 { Prima di ogni rimedio si riparte da com'era: cosi' uno inutile non lascia niente. }
-procedure TMotore.CopiaPerProva;
+{ ALeggera: cambia solo il modo di avviarlo, l'ambiente resta quello. }
+procedure TMotore.CopiaPerProva(ALeggera: Boolean);
 begin
   FPrimaExe := FExe;
   FPrimaCart := FCartella;
@@ -2693,6 +3188,7 @@ begin
     raise EStop.Create(Tr('Manca spazio sul disco.'));
   ScriviIni('prova', 'chi', IntToStr(GetProcessID));
   ScriviIni('prova', 'suo', IfThen(FPrefix = Comune, '0', '1'));
+  if ALeggera then begin ChiudiProgramma(IdProg); Exit; end;
   if FPrefix = Comune then begin Stacca; Exit; end;
   { Ha gia' un ambiente suo: si mette da parte una copia. }
   if Esegui('timeout', ['4', 'wineserver', '-w']) <> 0 then
@@ -2701,6 +3197,7 @@ begin
     Esegui('timeout', ['30', 'wineserver', '-w']);
   end;
   if DirectoryExists(Privato + '.prima') then EliminaPerSempre(Privato + '.prima');
+  Spazio(Privato);
   ForceDirectories(Privato + '.prima');
   if Esegui('cp', ['-a', '--reflink=auto', '--', Privato + '/.', Privato + '.prima']) <> 0 then
   begin
@@ -2722,7 +3219,14 @@ var p: TProgramma; chi: Integer; d: string;
 begin
   for p in Programmi do
   begin
-    if not FileExists(p.Dir + '/avvia.prima') then Continue;
+    if not FileExists(p.Dir + '/avvia.prima') then
+    begin
+      { Nessuna prova in corso: una copia rimasta occupa solo spazio. }
+      d := p.Dir + '/ambiente';
+      if DirectoryExists(d + '.prima') and FileExists(d + '/ambiente.ini') and
+        FileExists(d + '/system.reg') then EliminaPerSempre(d + '.prima');
+      Continue;
+    end;
     chi := StrToIntDef(LeggiIni(p.Dir + '/travaso.ini', 'prova', 'chi'), 0);
     if (chi > 0) and (chi <> GetProcessID) and (fpKill(chi, 0) = 0) then Continue;
     ChiudiProgramma(ExtractFileName(p.Dir));
@@ -2768,6 +3272,7 @@ begin
   UsaPrefisso(FPrima);
   FExe := FPrimaExe;
   FCartella := FPrimaCart;
+  FNvidia := FNvidiaPrima;
   FPrima := '';
   ScriviLancio;
   FineProva;
@@ -2778,7 +3283,7 @@ begin
   PrendiRicette(I);
   LibrerieVere;
   Nota(I, Tr('provo una soluzione, può volerci qualche minuto'));
-  if Esegui('sh', [Cache + 'winetricks-' + WTVersione, '-q', ACura]) <> 0 then
+  if MettiRicetta(ACura) <> 0 then
     raise EStop.Create(Tr('Non riesco ad aggiungere: ') + ACura);
 end;
 
@@ -2830,12 +3335,13 @@ const
   { Come TSintomo, per l'IA. L'ultimo lo scrive l'utente. }
   Detto: array[siNero..siLento] of string = ('the window is black or blank', 'there is no sound',
     'the text is unreadable or characters are wrong', 'the program is slow');
-var r: TRimedioSintomo; cura, k, fatte: string; n: Integer;
+var r: TRimedioSintomo; cura, k, fatte, reg: string; n: Integer;
 begin
   r := RimediNoti[Passi[I].Comp];
   case r.Tipo of
     trDxvk: MettiDxvk(I);
     trDesktop: MettiDesktop;
+    trNvidia: FNvidia := not FNvidiaPrima;
     trRegistro:
       begin
         k := 'HKCU\Software\Wine';
@@ -2847,8 +3353,25 @@ begin
     trWine:
       begin
         PrendiWine(WineRimedio, I);
-        Nota(I, Tr('provo una soluzione, può volerci qualche minuto'));
-        NuovoWine(I);
+        Dice(I, Tr('provo una soluzione, può volerci qualche minuto'), Tr('Preparo un ambiente Windows solo per questo programma, con il Wine più recente. Può volerci qualche minuto.'));
+        NuovoWine(I, WineRimedio);
+      end;
+    trProton:
+      begin
+        if (TrovaWine(WineGiochi) = '') and (not Assigned(Chiedi) or
+          not Chiedi(Format(Tr('Per «%s» posso provare Proton, il Wine fatto per i giochi: a volte va meglio anche con i programmi normali. Devo scaricare 775 MB e sul disco occupa 2,6 GB. Serve una volta sola.'), [FA.Nome]),
+            Tr('Scarica Proton'), Tr('Salta'))) then
+          raise EStop.Create(Tr('Proton non è stato scaricato.'));
+        PrendiWine(WineGiochi, I);
+        Dice(I, Tr('provo una soluzione, può volerci qualche minuto'), Tr('Preparo un ambiente Windows solo per questo programma, con Proton. Può volerci qualche minuto.'));
+        NuovoWine(I, WineGiochi);
+        if FSintomo = siNero then
+        begin
+          ScriviIniIn(Privato + '/ambiente.ini', 'ambiente', 'strati', '1');
+          { Serviva allo stesso difetto, e qui non lascerebbe capire se va meglio. }
+          if HaDesktop(FPrefix, FExe) then
+            Wine(['reg', 'delete', 'HKCU\Software\Wine\AppDefaults\' + ExtractFileName(FExe) + '\Explorer', '/f']);
+        end;
       end;
     trCaratteri:
       begin
@@ -2859,7 +3382,9 @@ begin
       begin
         if not PreparaIA(I) then raise EStop.Create(Tr('Ricerca non disponibile.'));
         FProvataIA := True;
-        Nota(I, Tr('cerco una soluzione...'));
+        Dice(I, Tr('cerco una soluzione...'), Tr('Apro il programma e leggo gli errori che lascia, per capire che cosa gli manca.'));
+        reg := ErroriDaVivo;
+        Dice(I, Tr('cerco una soluzione...'), Tr('L''IA legge gli errori per capire quale pezzo manca. Lavora su questo computer: può metterci qualche minuto.'));
         { Quello che non e' servito poco fa non si propone di nuovo. }
         fatte := ' ';
         for n := 0 to I - 1 do
@@ -2868,17 +3393,85 @@ begin
             trWinetricks: fatte := fatte + RimediNoti[Passi[n].Comp].A + ' ';
           end;
         if FSintomo = siAltro then k := Copy(Descrizione, 1, 400) else k := Detto[FSintomo];
-        cura := ChiediIA('The user says: ' + k + LineEnding + ErroriDaVivo, fatte);
+        cura := ChiediIA('The user says: ' + k + LineEnding + reg, fatte);
+        FCure := FCure + ' ' + cura + ' ';
         if cura = '' then raise EStop.Create(Tr('Nessuna soluzione trovata.'));
+        Dice(I, '', Tr('Aggiungo ') + NomeCura(cura) + Tr('. Può volerci qualche minuto.'));
         Winetricks(cura, I);
       end;
   end;
 end;
 
 procedure TMotore.ValutaOra;
-var i, n: Integer; altro, nome: string; m: TMeglio; bene: Boolean;
+var i, n, w: Integer; altro, nome: string; web: TMenzioni;
+
+  procedure Ora(const ANota, ASpiega: string);
+  begin
+    Dice(i, ANota, Format(Tr('Rimedio %d di %d: %s.'), [i + 1, Length(Passi), Passi[i].Testo]) + ASpiega);
+  end;
+
+  { Il rimedio del passo i, su una copia. Vero = va meglio, e resta cosi'. }
+  function Provato: Boolean;
+  var m: TMeglio; bene, leggera, nota: Boolean; r: Integer;
+  begin
+    Result := False;
+    leggera := not DiRicetta(Passi[i].Comp) and (RimediNoti[Passi[i].Comp].Tipo = trNvidia);
+    if not leggera then Ora(Tr('preparo una copia, così l''originale non cambia...'),
+      Tr(' Prima ne faccio una copia, così l''originale non cambia.'));
+    try
+      Limite := '';
+      CopiaPerProva(leggera);
+      Ora(Tr('provo una soluzione...'), IfThen(leggera, '', Tr(' Lo metto sulla copia: può volerci qualche minuto.')));
+      Applica(i);
+      Ora(Tr('riapro il programma...'), Tr(' Riapro il programma per vedere se cambia qualcosa.'));
+      if DiRicetta(Passi[i].Comp) then bene := ProvaRicetta(i, FA.Terminale, altro)
+      else bene := ProvaUna(i, 60, FA.Terminale, altro);
+      { Con la NVIDIA e' caduto e si e' riaperto senza: non e' un rimedio. }
+      if leggera and FNvidia and FileExists(SenzaNvidia) then bene := False;
+      if bene then
+      begin
+        Dice(i, Tr('prova il programma: adesso va meglio?'), '');
+        m := Meglio();
+        if Annullato then raise EStop.Create(Tr('Interrotto.'));
+        if m = mgSi then
+        begin
+          if leggera then
+          else if FPrima = Comune then Tieni
+          else begin
+            ScriviIniIn(Privato + '/ambiente.ini', 'ambiente', 'pronto', '1');
+            EliminaPerSempre(Privato + '.prima');
+          end;
+          FPrima := '';
+          FineProva;
+          ScriviIni('programma', 'exe', FExe);
+          ScriviIni('programma', 'rimedio', Passi[i].Testo);
+          { Scritto fra le ricette: la prossima volta non si propone di nuovo. }
+          nota := (web <> nil) or (RimediNoti[Passi[i].Comp].Tipo = trProton);
+          for r in RicettePer(FExe, FSintomo, maNessuna) do
+            if RigaRimedio(RicetteProgrammi[r]) = Passi[i].Comp then nota := True;
+          if nota then ScriviIni('programma', 'ricetta', NomeDiRiga(Passi[i].Comp));
+          Stato(i, stFatto);
+          Messaggio := Trim(Tr('Bene, da ora si apre sempre così.') + ' ' + Limite);
+          Riuscito := True;
+          Exit(True);
+        end;
+        ButtaCopia;
+        if m = mgBasta then raise EStop.Create(Tr('Interrotto.'));
+      end;
+    except
+      { Un rimedio che non si riesce a mettere non ferma gli altri. }
+      on E: EStop do
+      begin
+        if Annullato or (E.Message = Tr('Interrotto.')) then raise;
+        Dettaglio(Passi[i].Testo + ': ' + E.Message);
+      end;
+    end;
+    ButtaCopia;
+  end;
+
 begin
   i := 0;
+  web := nil;
   try
     try
       nome := FA.Nome;
@@ -2889,54 +3482,31 @@ begin
       begin
         if Annullato then raise EStop.Create(Tr('Interrotto.'));
         Stato(i, stInCorso);
-        Nota(i, Tr('preparo una copia, così l''originale non cambia...'));
-        try
-          Limite := '';
-          CopiaPerProva;
-          Nota(i, Tr('provo una soluzione...'));
-          Applica(i);
-          Nota(i, Tr('riapro il programma...'));
-          if DiRicetta(Passi[i].Comp) then bene := ProvaRicetta(i, FA.Terminale, altro)
-          else bene := ProvaUna(i, 60, FA.Terminale, altro);
-          if bene then
+        if RimediNoti[Passi[i].Comp].Tipo <> trWeb then
+        begin
+          if Provato then Exit;
+        end
+        else begin
+          web := CercaNelWeb(i);
+          for w := 0 to High(web) do
           begin
-            Nota(i, Tr('prova il programma: adesso va meglio?'));
-            m := Meglio();
-            if Annullato then raise EStop.Create(Tr('Interrotto.'));
-            if m = mgSi then
-            begin
-              if FPrima = Comune then Tieni
-              else begin
-                ScriviIniIn(Privato + '/ambiente.ini', 'ambiente', 'pronto', '1');
-                EliminaPerSempre(Privato + '.prima');
-              end;
-              FPrima := '';
-              FineProva;
-              ScriviIni('programma', 'exe', FExe);
-              ScriviIni('programma', 'rimedio', Passi[i].Testo);
-              if DiRicetta(Passi[i].Comp) then ScriviIni('programma', 'ricetta', NomeRimedio(RicetteProgrammi[RicettaProgramma(FExe)]));
-              Stato(i, stFatto);
-              Messaggio := Trim(Tr('Bene, da ora si apre sempre così.') + ' ' + Limite);
-              Riuscito := True;
-              Exit;
-            end;
-            ButtaCopia;
-            if m = mgBasta then raise EStop.Create(Tr('Interrotto.'));
-          end;
-        except
-          { Un rimedio che non si riesce a mettere non ferma gli altri. }
-          on E: EStop do
-          begin
-            if Annullato or (E.Message = Tr('Interrotto.')) then raise;
-            Dettaglio(Passi[i].Testo + ': ' + E.Message);
+            Passi[i].Comp := RigaDiNome(web[w].Rimedio);
+            Passi[i].Testo := Format(Tr('Dal web, soluzione %d di %d: %s'), [w + 1, Length(web), Tr(RimediNoti[Passi[i].Comp].Testo)]);
+            if not Provato then Continue;
+            { Resta solo su questo computer, per le prossime installazioni. }
+            if FNvidia then altro := AggiungiMia(MieRicette, FExe, web[w].Rimedio, web[w].Link, FSintomo, maNvidia, VersioneDi(FPrefix))
+            else altro := AggiungiMia(MieRicette, FExe, web[w].Rimedio, web[w].Link, FSintomo, MarcaScheda, VersioneDi(FPrefix));
+            ScriviTutto(FileRicetteMie, altro);
+            Exit;
           end;
         end;
-        ButtaCopia;
         Stato(i, stErrore);
       end;
       if FProvataIA then
         Messaggio := Tr('Ho provato i rimedi che conosco e l''IA, ma nessuno è servito. Il programma è rimasto com''era.')
       else Messaggio := Tr('Ho finito i rimedi che conosco e nessuno è servito. Il programma è rimasto com''era.');
+      if FCercato then
+        Messaggio := Messaggio + ' ' + Tr('Ho cercato anche fra le segnalazioni di altri utenti sul web.');
       if FSintomo = siNero then
       begin
         n := RicettaProgramma(FExe);
@@ -2974,6 +3544,14 @@ begin
   i := 0;
   try
     if (FA.Genere = gAppImage) and (Trova('unsquashfs') = '') then NomeApp;
+    { Un download grosso si fa solo dopo un si'. Con un no, il Wine normale. }
+    if (FBase = WineGiochi) and (FWine = '') and (FA.Genere <> gAppImage) and (Linux.Modo = mNessuno) then
+      if not Assigned(Chiedi) or not Chiedi(Format(Tr('«%s» è un gioco, o serve per i giochi: funziona meglio con Proton, il Wine fatto apposta. Devo scaricare 775 MB e sul disco occupa 2,6 GB. Serve una volta sola e vale anche per i prossimi giochi.'), [FA.Nome]), Tr('Scarica Proton'), Tr('Usa il Wine normale')) then
+      begin
+        FSenzaProton := True;
+        Pianifica;
+        if Assigned(FCambio) then FCambio();
+      end;
     ScegliScheda;
     FExe := FA.FilePath;
     FArgs := '';
@@ -2993,7 +3571,7 @@ begin
         tpNetVero: PreparaNetVero(i);
         tpInstalla: EseguiInstaller;
         tpLinux: if Linux.Modo = mFlatpak then MettiFlatpak
-          else if Linux.Modo = mPacchetto then MettiPacchetto else MettiSito;
+          else if Linux.Modo in [mPacchetto, mFile] then MettiPacchetto else MettiSito;
         tpProva: if Linux.Modo <> mNessuno then ProvaLinux
           else if FA.Genere = gAppImage then ProvaApp(i) else Prova(i);
         tpMenu: if FA.Genere = gAppImage then MenuApp else MettiNelMenu;
@@ -3005,7 +3583,7 @@ begin
     ScriviIni('programma', 'argomenti', FArgs);
     ScriviIni('programma', 'completo', '1');
     { I pacchetti della distribuzione hanno gia' il loro comando. }
-    if Linux.Modo <> mPacchetto then ScriviIni('programma', 'comando', CreaComando(FDir));
+    if not (Linux.Modo in [mPacchetto, mFile]) then ScriviIni('programma', 'comando', CreaComando(FDir));
     Riuscito := True;
   except
     on E: Exception do
@@ -3026,6 +3604,12 @@ begin
   Annullato := True;
   { Solo questo programma: gli altri aperti nello stesso ambiente restano. }
   if FDir <> '' then ChiudiProgramma(IdProg);
+end;
+
+function ProvatoConNvidia(const ADir: string): Boolean;
+begin
+  Result := ConNvidia(ADir) and NvidiaPronta;
+  if Result then ScriviTutto(ADir + '/senza_nvidia', '');
 end;
 
 procedure ApriProgramma(const ADir: string);
