@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Travaso
+Comment=Installs Windows programs and AppImages
+Comment[it]=Installa programmi Windows e AppImage
+Exec=travaso %f
+Icon=travaso
+Terminal=false
+Categories=Utility;
+StartupWMClass=travaso
+MimeType=application/x-ms-dos-executable;application/x-msdownload;application/x-msdos-program;application/vnd.microsoft.portable-executable;application/x-msi;application/x-ms-installer;application/vnd.appimage;application/x-iso9660-appimage;

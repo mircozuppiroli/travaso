@@ -1,0 +1,32 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ]; then
+  F=/etc/xdg/mimeapps.list
+  if [ -f "$F" ]; then
+    sed -i '/=travaso\.desktop$/d' "$F"
+    [ "$(cat "$F")" != '[Default Applications]' ] || rm -f "$F"
+  fi
+  # L'opzione degli .exe diretti dal terminale.
+  R=/proc/sys/fs/binfmt_misc/travaso
+  [ ! -e "$R" ] || echo -1 > "$R" || true
+  rm -f /etc/binfmt.d/travaso.conf /usr/local/lib/travaso/esegui
+  rmdir /usr/local/lib/travaso 2>/dev/null || true
+
+  # Si chiude l'icona vicino all'orologio, con l'avviso che avesse aperto. Chi
+  # tiene d'occhio un programma in rete resta: serve al programma, non a Travaso.
+  for P in /proc/[0-9]*; do
+    E=$(readlink "$P/exe" 2>/dev/null) || continue
+    case "$E" in */travaso|*/travaso\ \(deleted\)) ;; *) continue;; esac
+    case "$(tr '\0' ' ' < "$P/cmdline" 2>/dev/null)" in
+      *' --veglia '*|*' --rete '*|*' --aspetto '*) continue;; esac
+    pkill -P "${P#/proc/}" -x notify-send 2>/dev/null || true
+    kill "${P#/proc/}" 2>/dev/null || true
+  done
+  # Via le voci di Travaso. I programmi installati restano, nel menu e su disco.
+  [ ! -r /etc/default/locale ] || . /etc/default/locale || true
+  getent passwd | while IFS=: read -r U _ N _ _ H _; do
+    [ "$N" -ge 1000 ] 2>/dev/null && [ "$N" -lt 60000 ] && [ -d "$H/.local/share/travaso" ] || continue
+    timeout 20 runuser -u "$U" -- env -i HOME="$H" USER="$U" LANG="${LANG:-C.UTF-8}" \
+      PATH=/usr/local/bin:/usr/bin:/bin /usr/bin/travaso --congedati </dev/null >/dev/null 2>&1 || true
+  done
+fi

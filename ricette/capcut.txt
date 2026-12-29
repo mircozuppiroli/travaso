@@ -1,0 +1,10 @@
+; L'anteprima del video resta coperta di nero (CapCut 10.1, dicembre 2026).
+[CapCut.exe]
+sintomo=nero
+rimedio=finestra-a-parte
+subito=si
+mac=no
+avviso.it=Travaso prova ad aprire CapCut in una finestra separata. Se l'anteprima resta nera, prova a cliccare una volta al suo interno e poi all'esterno. Per ridimensionare clip, testi e adesivi puoi provare i controlli del pannello a destra.
+avviso.en=Travaso tries to open CapCut in a separate window. If the preview stays black, try clicking once inside it and then outside it. To resize clips, text and stickers, try the controls in the right-hand panel.
+consiglio.it=In CapCut puoi provare a cambiare il formato del progetto (da 16:9 a 9:16 e ritorno) o a spegnere la decodifica hardware in Impostazioni, Prestazione. Può non bastare.
+consiglio.en=In CapCut you can try changing the project ratio (from 16:9 to 9:16 and back) or turning off hardware decoding in Settings, Performance. It may not be enough.

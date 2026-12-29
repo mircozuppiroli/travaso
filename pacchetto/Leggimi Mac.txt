@@ -1,0 +1,48 @@
+INSTALLARE TRAVASO SUL MAC
+
+1. Trascina Travaso nella cartella Applicazioni.
+
+2. Apri "Sblocca_Travaso.command" con un doppio clic.
+   Serve una volta sola: Travaso non ha la firma a pagamento di Apple.
+
+   Se il Mac blocca anche quel file, apri il Terminale, incolla questa riga
+   e premi Invio:
+
+   xattr -dr com.apple.quarantine /Applications/Travaso.app
+
+3. Apri Travaso e trascina sulla finestra un programma Windows.
+   La prima volta scarica Wine (circa 185 MB).
+
+Sui Mac con processore Apple serve Rosetta: se manca, il Mac propone di
+installarla da solo.
+
+Travaso resta nella barra in alto (il bicchiere): la x nasconde la finestra,
+"Esci da Travaso" lo chiude. I programmi installati sono app nella cartella
+Applicazioni/Travaso della tua cartella Inizio, e si trovano con Spotlight.
+
+
+------------------------------------------------------------------------
+
+INSTALLING TRAVASO ON THE MAC
+
+1. Drag Travaso into the Applications folder.
+
+2. Double-click "Sblocca_Travaso.command" (it unlocks Travaso).
+   You only need it once: Travaso doesn't have Apple's paid signature.
+
+   If the Mac blocks that file too, open Terminal, paste this line and
+   press Return:
+
+   xattr -dr com.apple.quarantine /Applications/Travaso.app
+
+3. Open Travaso and drag a Windows program onto its window.
+   The first time, it downloads Wine (about 185 MB).
+
+On Macs with an Apple processor you need Rosetta: if it's missing, the Mac
+offers to install it.
+
+Travaso stays in the menu bar (the glass): the x hides the window, "Quit
+Travaso" closes it. Installed programs are apps in the Applications/Travaso
+folder inside your Home folder, and Spotlight finds them.
+
+Travaso follows the Mac's language. To change it: gear, Lingua / Language.

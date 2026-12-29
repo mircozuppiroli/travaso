@@ -1,0 +1,50 @@
+RICETTE DI TRAVASO
+
+Un file .txt per ogni programma. Si puo' copiare capcut.txt, cambiargli nome e
+modificarlo. Poi, dalla cartella di Travaso:
+
+    ./0_ricette.sh
+
+Lo script valida le ricette e aggiorna catalogo/ricette.txt. Includi il catalogo
+generato nello stesso commit delle ricette modificate. Travaso scarica il
+catalogo dal ramo main del repository mircozuppiroli/travaso su GitHub.
+Travaso rilegge l'elenco da solo, al massimo ogni sei ore e a ogni avvio.
+
+COME E' FATTO UN FILE
+
+[CapCut.exe]          il nome del file del programma, come sta in Windows
+sintomo=nero          nero, muto, caratteri, lento, altro
+rimedio=...           uno di quelli qui sotto, scritto uguale
+subito=si             si = gia' alla prima installazione (vale solo per
+                      finestra-a-parte, vulkan, senza-scheda-video,
+                      audio-alsa, audio-pulse e windows-7)
+mac=no                si = vale anche sul Mac
+avviso.it=            cosa deve sapere chi lo usa (si puo' lasciare vuoto)
+avviso.en=            lo stesso in inglese
+consiglio.it=         cosa dire se niente e' servito (si puo' lasciare vuoto)
+consiglio.en=         lo stesso in inglese
+
+I testi stanno su una riga sola, al massimo 600 lettere, senza indirizzi, @ o comandi.
+Una riga che comincia con ; e' un appunto.
+
+RIMEDI
+
+finestra-a-parte      finestra a parte, con un desktop tutto suo (solo Linux)
+dxvk                  grafica veloce con la scheda video
+vulkan                grafica Vulkan di Wine (solo Linux)
+senza-scheda-video    grafica semplificata
+audio-alsa            audio diretto (solo Linux)
+audio-pulse           audio del desktop (solo Linux)
+windows-7             si comporta come su Windows 7
+audio-giochi          audio dei giochi (XACT)
+lettori-video         lettori audio e video (LAV Filters)
+caratteri-semplici    caratteri semplici al posto di quelli del sistema
+caratteri-windows     caratteri originali di Windows
+caselle-di-testo      caselle di testo di Windows
+disegno-scritte       disegno delle scritte di Windows (GDI+)
+wine-nuovo            una versione piu' recente di Wine
+
+Travaso non esegue niente che arrivi dal server: sceglie solo fra questi
+rimedi, che conosce gia'. Quello che non riconosce lo ignora.
+Un programma gia' installato non cambia da solo: la ricetta serve alle
+installazioni nuove e a "Valuta Malfunzionamenti".

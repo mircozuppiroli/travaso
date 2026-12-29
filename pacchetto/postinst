@@ -1,0 +1,34 @@
+#!/bin/sh
+set -e
+# Doppio clic su .exe, .msi e AppImage, per tutti. Chi ha gia' scelto un altro
+# programma se lo tiene: la scelta dell'utente viene prima di questa.
+F=/etc/xdg/mimeapps.list
+if [ "$1" = configure ]; then
+  [ -s "$F" ] || { mkdir -p /etc/xdg; echo '[Default Applications]' > "$F"; }
+  grep -q '^\[Default Applications\]' "$F" || printf '\n[Default Applications]\n' >> "$F"
+  for t in $(sed -n 's/^MimeType=//p' /usr/share/applications/travaso.desktop | tr ';' ' '); do
+    grep -q "^$t=" "$F" || sed -i "0,/^\[Default Applications\]/s||[Default Applications]\n$t=travaso.desktop|" "$F"
+  done
+
+  # Chi usava gia' Travaso da un'altra cartella passa a questo: menu, comando,
+  # avvio automatico e voci dei programmi. Sempre con i permessi dell'utente, e
+  # se qualcosa non va l'installazione riesce lo stesso.
+  [ ! -r /etc/default/locale ] || . /etc/default/locale || true
+  getent passwd | while IFS=: read -r U _ N _ _ H _; do
+    [ "$N" -ge 1000 ] 2>/dev/null && [ "$N" -lt 60000 ] && [ -d "$H/.local/share/travaso" ] || continue
+    timeout 20 runuser -u "$U" -- env -i HOME="$H" USER="$U" LANG="${LANG:-C.UTF-8}" \
+      PATH=/usr/local/bin:/usr/bin:/bin /usr/bin/travaso --insediati </dev/null >/dev/null 2>&1 || true
+  done
+  # L'icona accesa e' ancora quella di prima: le subentra questo, se non sta lavorando.
+  for P in /proc/[0-9]*; do
+    E=$(readlink "$P/exe" 2>/dev/null) || continue
+    case "$E" in */travaso|*/travaso\ \(deleted\)) ;; *) continue;; esac
+    case "$(tr '\0' ' ' < "$P/cmdline" 2>/dev/null)" in
+      *' --veglia '*|*' --rete '*|*' --aspetto '*|*' --rimuovi '*|*' --qui '*) continue;; esac
+    U=$(id -nu "$(stat -c %u "$P" 2>/dev/null)" 2>/dev/null) || continue
+    [ "$U" != root ] || continue
+    xargs -0 -a "$P/environ" sh -c 'U=$1; shift
+      exec setsid -f runuser -u "$U" -- env -i -C / "$@" /usr/bin/travaso --nascosto --subentra' x "$U" \
+      </dev/null >/dev/null 2>&1 || true
+  done
+fi

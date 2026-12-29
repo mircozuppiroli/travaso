@@ -1,0 +1,14 @@
+/bin/
+/lib/
+/*.app/
+/*.deb
+/*.dmg
+/*.log
+/*.lps
+/travaso.res
+/rete/condivisi.so
+/ppaslink.sh
+/link[0-9]*.res
+/linkfiles[0-9]*.res
+/symbol_order*.fpc
+/Ricette da caricare/
