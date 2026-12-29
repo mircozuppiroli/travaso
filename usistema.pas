@@ -11,7 +11,7 @@ uses ulingua, Classes, SysUtils, ufinestre;
 const
   { Il numero di versione: si cambia qui e nei due progetti (.lpi), e gli script 0_
     si fermano se non coincidono. }
-  VersioneTravaso = '0.9.0.1';
+  VersioneTravaso = '0.9.0.2';
 
 type
   TProgramma = record
