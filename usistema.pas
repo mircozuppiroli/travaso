@@ -11,7 +11,7 @@ uses ulingua, Classes, SysUtils, ufinestre;
 const
   { Il numero di versione: si cambia qui e nei due progetti (.lpi), e gli script 0_
     si fermano se non coincidono. }
-  VersioneTravaso = '0.9.0.3';
+  VersioneTravaso = '0.9.0.4';
 
 type
   TProgramma = record
@@ -229,6 +229,10 @@ uses Process, IniFiles, BaseUnix, StrUtils, uprogrammi;
 function Trova(const N: string): string;
 begin
   Result := ExeSearch(N, GetEnvironmentVariable('PATH'));
+  {$IFDEF DARWIN}
+  if Result = '' then
+    Result := ExeSearch(N, ExtractFilePath(ParamStr(0)) + ':/usr/local/bin:/opt/local/bin:/opt/homebrew/bin');
+  {$ENDIF}
 end;
 
 {$IFDEF LINUX}

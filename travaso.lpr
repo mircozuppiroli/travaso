@@ -57,23 +57,20 @@ end;
 { Per le prove: "--cerca nome" elenca; "--cerca nome scheda|scarica" fa anche
   quello, sul primo trovato. }
 procedure Cerca;
-var t: TTrovati; l: TVersioni; s: TScheda; i: Integer; cod: string;
-
-  { La versione in deb dello stesso programma. }
-  function Deb(K: Integer): string;
-  begin
-    Result := '';
-    if (K <= High(l)) and l[K].Gemella then Result := 'deb ' + l[K].Id + ' ' + l[K].Versione +
-      ' | consigliata ' + IntToStr(Consigliata(l[K - 1], l[K])) + IfThen(l[K - 1].Presente <> '', ' | apri Flatpak') + IfThen(l[K].Presente <> '', ' | apri deb');
-  end;
-
+var t: TTrovati; l: TVersioni; s: TScheda; v: TVersione; w: TTrovato; cod: string; pronto: Boolean;
 begin
-  if (Indirizzo(ParamStr(2), cod) = inNo) and not CatalogoPronto then begin WriteLn('senza catalogo'); Exit; end;
-  CercaTutto(ParamStr(2), True, l, t);
-  for i in OrdineTrovati(ParamStr(2), l, t) do
-    if i < 0 then WriteLn('LINUX ', l[-1 - i].Nome, ' | ', l[-1 - i].Id, ' | dubbio ', l[-1 - i].Dubbio,
-      ' | ', Ord(l[-1 - i].Modo), ' ', l[-1 - i].Versione, ' | ', Deb(-i))
-    else WriteLn(t[i].Voto, ' ', t[i].Nome, ' | ', t[i].Id, ' | ', t[i].Versione, ' | ', t[i].Autore);
+  pronto := (Indirizzo(ParamStr(2), cod) <> inNo) or CatalogoPronto;
+  if not pronto then WriteLn('senza catalogo WinGet');
+  try
+    CercaTutto(ParamStr(2), pronto, l, t);
+  except
+    on E: EWinget do WriteLn('ERRORE ', E.Message);
+  end;
+  for w in t do
+    WriteLn(w.Voto, ' ', w.Nome, ' | ', w.Id, ' | ', w.Versione, ' | ', w.Autore);
+  for v in l do
+    WriteLn('LINUX ', v.Nome, ' | ', v.Id, ' | dubbio ', v.Dubbio,
+      ' | ', Ord(v.Modo), ' ', v.Versione, ' | ', Provenienza(v));
   if (t = nil) or (ParamCount < 3) then Exit;
   try
     s := LeggiScheda(t[0]);

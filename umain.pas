@@ -7,7 +7,7 @@ interface
 
 uses
   ulingua, Classes, SysUtils, StrUtils, Math, Forms, Controls, Graphics, Dialogs, StdCtrls, ExtCtrls,
-  ComCtrls, Menus, Process, LCLIntf, LCLType, uanalisi, uprogrammi, umotore, usistema, ufinestre,
+  ComCtrls, Menus, Process, Clipbrd, LCLIntf, LCLType, uanalisi, uprogrammi, umotore, usistema, ufinestre,
   uappimage, ulinux, usaluto, uwinget{$IFDEF DARWIN}, umac{$ELSE}, upacchetti, usfondo, urete{$ENDIF};
 
 type
@@ -19,7 +19,7 @@ type
   end;
 
   { Cerca nei cataloghi, legge la scheda o scarica, senza fermare la finestra. }
-  TCosa = (cosaCerca, cosaScheda, cosaScarica);
+  TCosa = (cosaCerca, cosaScheda, cosaScarica, cosaPagina);
   TRicerca = class(TThread)
   private
     FFatti, FTotale: Int64;
@@ -38,6 +38,8 @@ type
     Scheda: TScheda;
     Basta: Boolean;
   end;
+
+  TGruppoCerca = (gcWindows, gcDistro, gcFlatpak, gcAppImage, gcAltri);
 
   { Scarica l'elenco delle ricette senza far aspettare nessuno. }
   TElencoRicette = class(TThread)
@@ -134,6 +136,8 @@ type
     FRicerca: TRicerca;
     FTrovati: TTrovati;
     FTrovateLinux: TVersioni;
+    FApertiCerca: set of TGruppoCerca;
+    FGruppiCerca: array[TGruppoCerca] of TButton;
     FScheda: TScheda;        // Url <> '': programma Windows da scaricare
     FScaricato: string;      // il file preso dal catalogo
     procedure Testi;
@@ -191,11 +195,17 @@ type
     procedure Avvia(ACosa: TCosa);
     procedure RicercaFinita(Sender: TObject);
     procedure MostraTrovati;
+    procedure GruppoCercaClick(Sender: TObject);
+    procedure GruppoCercaDopo(Data: PtrInt);
+    {$IFNDEF DARWIN}
+    procedure ApriDownloadAppImage(const AUrl: string);
+    {$ENDIF}
     procedure ScegliClick(Sender: TObject);
+    procedure PaginaClick(Sender: TObject);
     procedure PresentaScheda;
     procedure SvuotaElenco;
     procedure AltoElenco(H: Integer);
-    function Riga(I: Integer; const ANome, ASotto, AIcona: string; ALibero: Integer = 170): TPanel;
+    function Riga(I: Integer; const ANome, ASotto, AIcona: string; ALibero: Integer = 170; ATagPagina: Integer = MaxInt): TPanel;
     function Tasto(ARiga: TPanel; const S: string; ADestra, ATag: Integer; AClic: TNotifyEvent;
       ALargo: Integer = 100): TButton;
     procedure DirettiClick(Sender: TObject);
@@ -399,7 +409,7 @@ const
   Lingue: array[0..2] of string = ('', 'it', 'en');
 var i: Integer; l, v: TMenuItem; s: string;
 begin
-  edCerca.TextHint := Tr('Cerca un programma');
+  edCerca.TextHint := Tr('Clicca e cerca applicazioni');
   edCerca.Hint := {$IFDEF DARWIN}''{$ELSE}Tr('Scrivi un nome, o incolla l''indirizzo della pagina di Flathub o AppImageHub'){$ENDIF};
   edCerca.ShowHint := edCerca.Hint <> '';
   btnInstallate.Caption := Tr('Installate');
@@ -1150,7 +1160,10 @@ begin
 end;
 
 procedure TfMain.SvuotaElenco;
+var gruppo: TGruppoCerca;
 begin
+  for gruppo := Low(TGruppoCerca) to High(TGruppoCerca) do
+    FGruppiCerca[gruppo] := nil;
   FApri := nil;
   FValuta := nil;
   FChiude := nil;
@@ -1158,7 +1171,7 @@ begin
 end;
 
 { Una riga dell'elenco: icona, nome e, se c'e', una scritta piu' piccola. }
-function TfMain.Riga(I: Integer; const ANome, ASotto, AIcona: string; ALibero: Integer): TPanel;
+function TfMain.Riga(I: Integer; const ANome, ASotto, AIcona: string; ALibero, ATagPagina: Integer): TPanel;
 var im: TImage; la: TLabel; larg: Integer;
 begin
   larg := sbElenco.ClientWidth;
@@ -1191,6 +1204,15 @@ begin
   la.ShowAccelChar := False;
   la.Font.Height := -15;
   la.Caption := ANome;
+  if ATagPagina <> MaxInt then
+  begin
+    la.Font.Style := la.Font.Style + [fsUnderline];
+    la.Cursor := crHandPoint;
+    la.Tag := ATagPagina;
+    la.OnClick := @PaginaClick;
+    la.Hint := ANome + LineEnding + Tr('Apri la pagina del programma');
+    la.ShowHint := True;
+  end;
   if ASotto = '' then Exit;
   la := TLabel.Create(Result);
   la.Parent := Result;
@@ -1353,6 +1375,7 @@ begin
             Errore := Tr('Non riesco a leggere il catalogo dei programmi. Controlla la connessione.');
         end;
       cosaScheda: Scheda := LeggiScheda(Scelto);
+      cosaPagina: Risultato := PaginaWinget(Scelto);
       cosaScarica: Risultato := ScaricaVerificato(Scheda, @Avanza);
     end;
   except
@@ -1410,6 +1433,21 @@ begin
   end;
 end;
 
+{$IFNDEF DARWIN}
+procedure TfMain.ApriDownloadAppImage(const AUrl: string);
+begin
+  if OpenURL(AUrl) then
+  begin
+    FAvviso := Tr('Ti ho aperto la pagina: premi Download e scegli il file AppImage. Appena arriva in Scaricati ti avviso e lo preparo.');
+    FNotizia := FAvviso;
+    FAttesa := Now;
+  end
+  else FAvviso := Tr('Non riesco ad aprire il browser.');
+  Disponi;
+  pbInvito.Invalidate;
+end;
+{$ENDIF}
+
 procedure TfMain.CercaClick(Sender: TObject);
 var tipo: TIndirizzo; cod: string;
 begin
@@ -1427,18 +1465,13 @@ begin
     else FAvviso := Tr('È un programma per Linux: sul Mac non si può installare.');
     {$ELSE}
     { Il sito non vuole che un programma legga le sue pagine: scarica l'utente. }
-    else if OpenURL(cod) then
-    begin
-      FAvviso := Tr('Ti ho aperto la pagina: premi Download e scegli il file AppImage. Appena arriva in Scaricati ti avviso e lo preparo.');
-      FNotizia := FAvviso;
-      FAttesa := Now;
-    end
-    else FAvviso := Tr('Non riesco ad aprire il browser.');
+    else ApriDownloadAppImage(cod);
     {$ENDIF}
     Disponi;
     pbInvito.Invalidate;
     Exit;
   end;
+  FApertiCerca := [];
   SvuotaElenco;
   if tipo = inFlathub then lblElenco.Caption := Tr('Un momento...')
   else lblElenco.Caption := Tr('Cerco «') + Trim(edCerca.Text) + Tr('»...');
@@ -1476,64 +1509,161 @@ begin
   Result := -1;
 end;
 
+function GruppoVersione(const V: TVersione): TGruppoCerca;
+begin
+  case V.Modo of
+    mPacchetto, mRpmCatalogo: Result := gcDistro;
+    mFlatpak: Result := gcFlatpak;
+    mAppImageCatalogo: Result := gcAppImage;
+  else
+    Result := gcAltri;
+  end;
+end;
+
 procedure TfMain.MostraTrovati;
-var n, i, k, c: Integer; t: string; doppio: Boolean; ri: TPanel; b: TButton;
+var gruppo: TGruppoCerca; n, i, k, conta, tagPagina: Integer; t, azione, tipoPacco: string;
+  ri, testata: TPanel; v: TVersione; b: TButton;
+
+  procedure TestataGruppo(AGruppo: TGruppoCerca; const ATitolo: string);
+  begin
+    testata := TPanel.Create(sbElenco);
+    testata.BevelOuter := bvNone;
+    testata.SetBounds(0, n * Alt, sbElenco.ClientWidth, Alt);
+    testata.Align := alTop;
+    testata.Top := n * Alt;
+    testata.Parent := sbElenco;
+    b := TButton.Create(testata);
+    b.Parent := testata;
+    b.SetBounds(4, 7, testata.Width - 8, 38);
+    b.Anchors := [akLeft, akTop, akRight];
+    b.Caption := IfThen(AGruppo in FApertiCerca, '▾ ', '▸ ') + Format('%s (%d)', [ATitolo, conta]);
+    b.Tag := Ord(AGruppo);
+    b.OnClick := @GruppoCercaClick;
+    FGruppiCerca[AGruppo] := b;
+    if AGruppo = gcDistro then Evidenzia(b);
+    Inc(n);
+  end;
+
 begin
   FElenco := Programmi;
   SvuotaElenco;
   n := 0;
-  for i in OrdineTrovati(edCerca.Text, FTrovateLinux, FTrovati) do
-  begin
-    if i >= 0 then
+  sbElenco.DisableAlign;
+  try
+    for gruppo := Low(TGruppoCerca) to High(TGruppoCerca) do
     begin
-      k := Installato(FElenco, FTrovati[i].Nome);
-      if k >= 0 then
-        Tasto(Riga(n, FTrovati[i].Nome, Tr('Ce l''hai già') + ' (Windows)', FElenco[k].Icona), Tr('Apri'), 104, i, @ScegliClick)
+      conta := 0;
+      tipoPacco := 'DEB';
+      if gruppo = gcWindows then conta := Length(FTrovati)
       else
-        Tasto(Riga(n, FTrovati[i].Nome, Tr('Per Windows, versione ') + FTrovati[i].Versione, ''), Tr('Scegli'), 104, i, @ScegliClick);
-    end
-    else with FTrovateLinux[-1 - i] do
-    begin
-      doppio := (-i <= High(FTrovateLinux)) and FTrovateLinux[-i].Gemella;
-      if doppio then
-      begin
-        { Lo stesso programma da due parti: una riga, e un tasto per ciascuna. }
-        t := Tr('Per Linux');
-        if Presente <> '' then t := Tr('Ce l''hai già') + ' (Flatpak)'
-        else if FTrovateLinux[-i].Presente <> '' then t := Tr('Ce l''hai già') + ' (deb)';
-      end
-      else if Presente <> '' then t := Tr('Ce l''hai già. ') + Provenienza(FTrovateLinux[-1 - i])
-      else t := Provenienza(FTrovateLinux[-1 - i]);
-      if (Autore <> '') and (doppio or (Presente = '')) then t := t + Tr(', di ') + Autore;
-      if (Descr <> '') and (doppio or (Presente = '')) then t := t + ': ' + Descr;
-      if doppio then
-      begin
-        ri := Riga(n, Nome, t, Icona, 370);
-        c := Consigliata(FTrovateLinux[-1 - i], FTrovateLinux[-i]);
-        for k := 0 to 1 do
-          with FTrovateLinux[-1 - i + k] do
+        for v in FTrovateLinux do
+          if GruppoVersione(v) = gruppo then
           begin
-            if Presente <> '' then t := Tr('Apri') + IfThen(k = 0, ' Flatpak', ' deb')
-            else t := Trim(IfThen(k = 0, 'Flatpak ', 'deb ') + Versione);
-            b := Tasto(ri, t, 294 - k * 145, i - k, @ScegliClick, 135 + k * 10);
-            b.Hint := Provenienza(FTrovateLinux[-1 - i + k]) + IfThen(Versione <> '', Tr(', versione ') + Versione);
-            if k = c then
-            begin
-              b.Hint := b.Hint + LineEnding + Tr('Consigliata.');
-              Evidenzia(b);
-            end;
-            b.ShowHint := True;
+            Inc(conta);
+            if v.Modo = mRpmCatalogo then tipoPacco := 'RPM';
           end;
-      end
-      else Tasto(Riga(n, Nome, t, Icona), IfThen(Presente <> '', Tr('Apri'), Tr('Scegli')), 104, i, @ScegliClick);
+      if conta = 0 then Continue;
+      case gruppo of
+        gcWindows: t := 'Windows · WinGet';
+        gcDistro: t := Format('%s / %s · %s', [NomeDistro, tipoPacco, Tr('Consigliata')]);
+        gcFlatpak: t := 'Flatpak · Flathub';
+        gcAppImage: t := 'AppImage';
+        gcAltri: t := Tr('Altre alternative');
+      end;
+      TestataGruppo(gruppo, t);
+      if not (gruppo in FApertiCerca) then Continue;
+      if gruppo = gcWindows then
+        for i := 0 to High(FTrovati) do
+        begin
+          k := Installato(FElenco, FTrovati[i].Nome);
+          if k >= 0 then
+          begin
+            ri := Riga(n, FTrovati[i].Nome, Tr('Ce l''hai già') + ' (Windows)', FElenco[k].Icona, 170, i);
+            azione := Tr('Apri');
+          end
+          else
+          begin
+            ri := Riga(n, FTrovati[i].Nome, Tr('Per Windows, versione ') + FTrovati[i].Versione, '', 170, i);
+            azione := Tr('Scegli');
+          end;
+          Tasto(ri, azione, 104, i, @ScegliClick);
+          Inc(n);
+        end
+      else
+        for i := 0 to High(FTrovateLinux) do
+        begin
+          v := FTrovateLinux[i];
+          if GruppoVersione(v) <> gruppo then Continue;
+          t := Provenienza(v);
+          if v.Versione <> '' then t := t + Tr(', versione ') + v.Versione;
+          azione := Tr('Scegli');
+          if v.Presente <> '' then
+          begin
+            t := Tr('Ce l''hai già. ') + t;
+            azione := Tr('Apri');
+          end
+          else
+          begin
+            if v.Autore <> '' then t := t + Tr(', di ') + v.Autore;
+            if v.Descr <> '' then t := t + ': ' + v.Descr;
+            case v.Modo of
+              mRpmCatalogo: azione := Tr('Copia nome');
+              mAppImageCatalogo: azione := Tr('Scarica');
+            end;
+          end;
+          tagPagina := MaxInt;
+          if v.Pagina <> '' then tagPagina := -1 - i;
+          ri := Riga(n, v.Nome, t, v.Icona, 170, tagPagina);
+          Tasto(ri, azione, 104, -1 - i, @ScegliClick);
+          Inc(n);
+        end;
     end;
-    Inc(n);
+    if n = 0 then lblElenco.Caption := Tr('Non trovo «') + Trim(edCerca.Text) + Tr('»')
+    else lblElenco.Caption := Tr('Ho trovato');
+  finally
+    sbElenco.EnableAlign;
   end;
-  if n = 0 then lblElenco.Caption := Tr('Non trovo «') + Trim(edCerca.Text) + Tr('»')
-  else lblElenco.Caption := Tr('Ho trovato');
-  if n > 6 then n := 6;
   FAperto := True;
-  AltoElenco(30 + n * Alt);
+  AltoElenco(30 + Min(n, 6) * Alt);
+end;
+
+procedure TfMain.GruppoCercaClick(Sender: TObject);
+begin
+  Application.QueueAsyncCall(@GruppoCercaDopo, TButton(Sender).Tag);
+end;
+
+procedure TfMain.GruppoCercaDopo(Data: PtrInt);
+var gruppo: TGruppoCerca; posizione: Integer;
+begin
+  gruppo := TGruppoCerca(Data);
+  if (FGruppiCerca[gruppo] = nil) or not pnlCasa.Visible or (FRicerca <> nil) then Exit;
+  posizione := sbElenco.VertScrollBar.Position;
+  if gruppo in FApertiCerca then Exclude(FApertiCerca, gruppo)
+  else Include(FApertiCerca, gruppo);
+  sbElenco.VertScrollBar.Position := 0;
+  MostraTrovati;
+  sbElenco.VertScrollBar.Position := posizione;
+  if FGruppiCerca[gruppo].CanFocus then FGruppiCerca[gruppo].SetFocus;
+end;
+
+procedure TfMain.PaginaClick(Sender: TObject);
+var i: Integer;
+begin
+  if (FRicerca <> nil) or (FLavoro <> nil) then Exit;
+  i := TLabel(Sender).Tag;
+  if i >= 0 then
+  begin
+    Avvia(cosaPagina);
+    FRicerca.Scelto := FTrovati[i];
+    lblElenco.Caption := Tr('Un momento...');
+    FRicerca.Start;
+  end
+  else if not OpenURL(FTrovateLinux[-1 - i].Pagina) then
+  begin
+    FAvviso := Tr('Non riesco ad aprire il browser.');
+    Disponi;
+    pbInvito.Invalidate;
+  end;
 end;
 
 procedure TfMain.ScegliClick(Sender: TObject);
@@ -1557,6 +1687,25 @@ begin
     Close;
     Exit;
   end;
+  {$IFNDEF DARWIN}
+  if i < 0 then
+    case FTrovateLinux[-1 - i].Modo of
+      mAppImageCatalogo:
+        begin
+          ApriDownloadAppImage(FTrovateLinux[-1 - i].Url);
+          Exit;
+        end;
+      mRpmCatalogo:
+        begin
+          Clipboard.AsText := FTrovateLinux[-1 - i].Id;
+          FAvviso := Format(Tr('Ho copiato «%s». Cercalo nel gestore dei pacchetti.'), [Clipboard.AsText]);
+          FNotizia := FAvviso;
+          Disponi;
+          pbInvito.Invalidate;
+          Exit;
+        end;
+    end;
+  {$ENDIF}
   Scegli(i);
 end;
 
@@ -1631,7 +1780,7 @@ begin
         FTrovati := r.Trovati;
         FTrovateLinux := r.Linux;
         MostraTrovati;
-        if r.Errore <> '' then lblElenco.Caption := Tr('Non riesco a cercare');
+        if (r.Errore <> '') and (r.Trovati = nil) and (r.Linux = nil) then lblElenco.Caption := Tr('Non riesco a cercare');
         FAvviso := r.Errore;
         if (r.Errore = '') and (Indirizzo(r.Nome, t) = inFlathub) then
         begin
@@ -1639,6 +1788,16 @@ begin
           FAvviso := Tr('Per i programmi di Flathub serve Flatpak, che su questo computer non c''è. Installalo dal gestore dei programmi.');
         end;
         Disponi;
+      end;
+    cosaPagina:
+      begin
+        if Trim(edCerca.Text) = '' then begin FAperto := False; Casa; Exit; end;
+        lblElenco.Caption := Tr('Ho trovato');
+        FAvviso := r.Errore;
+        if (FAvviso = '') and ((r.Risultato = '') or not OpenURL(r.Risultato)) then
+          FAvviso := Tr('Non riesco ad aprire il browser.');
+        Disponi;
+        pbInvito.Invalidate;
       end;
     cosaScheda:
       begin

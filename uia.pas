@@ -14,12 +14,17 @@ type
   end;
 
 const
+  {$IFDEF DARWIN}
+  MotoreUrl = 'https://github.com/ggml-org/llama.cpp/releases/download/b12393/llama-b12393-bin-macos-x64.tar.gz';
+  MotoreImpronta = '14354032e3e2e72848c8f49eeb68acbe0ebc5afd2dbed766893dd42eed31740b';
+  {$ELSE}
   MotoreUrl = 'https://github.com/ggml-org/llama.cpp/releases/download/b13721/llama-b13721-bin-ubuntu-vulkan-x64.tar.gz';
   MotoreImpronta = 'ccf4c5691d82352832cb7db4f019e2dac875ad92654ce5b706ad89db42bb3e01';
+  {$ENDIF}
   ModelloUrl = 'https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf';
   ModelloImpronta = '7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5';
 
-  Cure: array[0..12] of TCura = (
+  Cure: array[0..13] of TCura = (
     (Id: 'd3dx9'; Che: 'DirectX 9 helper libraries (D3DX9 shaders, effects, textures, meshes)'),
     (Id: 'd3dcompiler_47'; Che: 'Microsoft HLSL shader compiler'),
     (Id: 'dxvk'; Che: 'Direct3D 9/10/11 implemented on Vulkan, replaces Wine 3D rendering'),
@@ -32,7 +37,8 @@ const
     (Id: 'quartz'; Che: 'DirectShow video and audio playback'),
     (Id: 'xact'; Che: 'XACT and XAudio2 game audio engine'),
     (Id: 'dotnet48'; Che: 'Complete Microsoft .NET Framework 4.8: every System.* and Microsoft.* assembly and method that Mono lacks. Not third-party assemblies'),
-    (Id: 'ie8'; Che: 'Internet Explorer 8: embedded web pages, mshtml, wininet, jscript'));
+    (Id: 'ie8'; Che: 'Internet Explorer 8: embedded web pages, mshtml, wininet, jscript'),
+    (Id: 'vb6run'; Che: 'Visual Basic 6 runtime required by 32-bit VB6 applications and ActiveX OCX controls'));
 
 function CartellaIA: string;
 function IAPronta: Boolean;
@@ -52,7 +58,7 @@ function Riassunto(const ARegistro: string): string;
 
 implementation
 
-uses Classes, SysUtils, StrUtils, usistema;
+uses Classes, SysUtils, StrUtils, Process, usistema;
 
 function CartellaIA: string;
 begin
@@ -73,9 +79,32 @@ begin
 end;
 
 function IAPossibile: Boolean;
-var l: TStringList; s: string; kb: Int64;
+var l: TStringList; s: string; kb: Int64; p: TProcess;
 begin
   Result := False;
+  {$IFDEF DARWIN}
+  {$IFDEF CPUX86_64}
+  p := TProcess.Create(nil);
+  try
+    p.Executable := '/usr/sbin/sysctl';
+    p.Parameters.Add('-n');
+    p.Parameters.Add('hw.memsize');
+    p.Options := [poUsePipes, poWaitOnExit];
+    p.Execute;
+    l := TStringList.Create;
+    try
+      l.LoadFromStream(p.Output);
+      kb := StrToInt64Def(Trim(l.Text), 0);
+      Result := (p.ExitStatus = 0) and (kb >= Int64(8) * 1024 * 1024 * 1024) and
+        (IAPronta or (DiskFree(AddDisk(CartellaEsistente)) > Int64(5) * 1024 * 1024 * 1024));
+    finally
+      l.Free;
+    end;
+  finally
+    p.Free;
+  end;
+  {$ENDIF}
+  {$ELSE}
   {$IFDEF CPUX86_64}
   l := TStringList.Create;
   try
@@ -88,6 +117,7 @@ begin
     l.Free;
   end;
   {$ENDIF}
+  {$ENDIF}
 end;
 
 function Domanda(const ARegistro, AEscluse: string): string;
@@ -96,6 +126,8 @@ begin
   Result := '<|im_start|>system'#10 +
     'You diagnose Windows programs that fail under Wine. First name the failing component seen in the log, ' +
     'then pick the recipe that provides that component. Wine is always the platform. ' +
+    'For a failed 32-bit OCX registration, choose vb6run only when the log indicates a missing Visual Basic 6 runtime; ' +
+    'a regsvr32 exit code by itself does not prove that vb6run is missing. ' +
     'Answer none only when the cause is a missing program file, licence, network, hardware or disk. ' +
     'A .NET exception about a System.* or Microsoft.* assembly, type or method means dotnet48; ' +
     'an assembly from any other vendor means none.'#10'Recipes:'#10;
