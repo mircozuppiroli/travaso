@@ -60,11 +60,19 @@ mkdir -p "$C/MacOS" "$C/Resources" "$D/icona.iconset"
 cp LICENSE THIRD_PARTY_NOTICES.md "$C/Resources/"
 cp -R licenses "$C/Resources/"
 cp -L "$ESE" "$C/MacOS/travaso"; chmod 755 "$C/MacOS/travaso"; strip -S "$C/MacOS/travaso"
-for n in 16 32 128 256; do
+CABEXTRACT=${CABEXTRACT:-$(command -v cabextract || true)}
+[ -n "$CABEXTRACT" ] && [ -x "$CABEXTRACT" ] || errore "Indica il binario cabextract per il pacchetto con CABEXTRACT=..."
+CABEXTRACT=$(perl -MCwd=abs_path -e 'print abs_path($ARGV[0])' "$CABEXTRACT")
+CAB_LICENSE="${CABEXTRACT_LICENSE:-$(dirname "$CABEXTRACT")/../COPYING}"
+[ -f "$CAB_LICENSE" ] || errore "Indica la licenza con CABEXTRACT_LICENSE=..."
+cp "$CABEXTRACT" "$C/MacOS/cabextract"
+chmod 755 "$C/MacOS/cabextract"
+cp "$CAB_LICENSE" "$C/Resources/cabextract-COPYING"
+for n in 16 32 128 256 512; do
   sips -z $n $n travaso.png --out "$D/icona.iconset/icon_${n}x$n.png" >/dev/null
   sips -z $((n*2)) $((n*2)) travaso.png --out "$D/icona.iconset/icon_${n}x$n@2x.png" >/dev/null
 done
-iconutil -c icns "$D/icona.iconset" -o "$C/Resources/travaso.icns"
+iconutil -c icns "$D/icona.iconset" -o "$C/Resources/travaso.icns" || echo "Icona personalizzata non disponibile"
 printf 'APPL????' > "$C/PkgInfo"
 cat > "$C/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
@@ -107,6 +115,13 @@ else
 fi
 xattr -cr "$D/dmg/Travaso.app"
 codesign --force --deep -s - "$D/dmg/Travaso.app" 2>/dev/null || errore "Firma locale non riuscita."
+
+if [ "${SOLO_ZIP:-0}" = 1 ]; then
+  codesign --verify --deep --strict "$D/dmg/Travaso.app"
+  ditto -c -k --keepParent "$D/dmg/Travaso.app" "$D/travaso_${VERSIONE}_mac.zip"
+  mv -f "$D/travaso_${VERSIONE}_mac.zip" .
+  exit 0
+fi
 
 echo "💿 Creazione del dmg..."
 ln -s /Applications "$D/dmg/Applicazioni"

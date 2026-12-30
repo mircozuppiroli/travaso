@@ -7,7 +7,8 @@ unit uprogrammi;
       Travaso fino alla 0.9.0.2 leggono solo questo e non guardano lo stato;
     - da-provare.txt, pubblicato accanto: tutte le altre (dalla 0.9.0.3);
     - ricette-mie.txt, solo su questo computer: le soluzioni trovate sul web che
-      qui hanno funzionato. Non si manda a nessuno;
+      qui hanno funzionato. Il file rimane sul computer; gli esiti si possono
+      inviare con una conferma separata;
     - RicetteInterne, qui sotto, per quando gli elenchi non ci sono.
       Per lo stesso programma vale quella pubblicata.
   I primi due si ampliano senza rifare Travaso: vedi la cartella "ricette" e lo
@@ -135,10 +136,24 @@ function NomeRimedio(const R: TRicettaProgramma): string;
 function AvvisoDi(const R: TRicettaProgramma): string;
 function ConsiglioDi(const R: TRicettaProgramma): string;
 var
+  InvioEsiti: Boolean = False;
   { La ricerca nell'archivio delle segnalazioni di Wine. Spenta finche' l'elenco
     pubblico delle confermate non dice "ricerca-web=si". L'elenco non puo' dire
     altro: indirizzo e regole stanno in uweb.pas, e il permesso si chiede sempre. }
   RicercaWeb: Boolean = False;
+
+type
+  TEsitoRicetta = record
+    Rimedio, Wine: string;
+    Scheda: TMarca;
+    Funziona: Boolean;
+  end;
+  TEsitiRicette = array of TEsitoRicetta;
+
+{ Nome del file .exe da includere negli esiti, senza il percorso. }
+function ExeDaInviare(const AFile: string): string;
+function InviaEsitiRicette(const AExe, AVersione: string; ASintomo: TSintomo;
+  const AEsiti: TEsitiRicette): Boolean;
 
 { Mette in uso gli elenchi (uno vuoto o che non va non conta), con le interne
   per i programmi che non hanno. Falso se ATesto non e' un elenco di ricette.
@@ -150,7 +165,7 @@ function ScaricaElenco(const AFile: string): Boolean;
 
 implementation
 
-uses Classes, SysUtils, StrUtils, IniFiles, Process, BaseUnix, ulingua;
+uses Classes, SysUtils, StrUtils, IniFiles, Process, BaseUnix, ulingua, fpjson;
 
 const
   Testata = 'travaso-ricette';
@@ -332,14 +347,15 @@ begin
 end;
 
 { Solo dalla testata dell'elenco, e solo "si": qualunque altra cosa vale no. }
-function WebAcceso(const ATesto: string): Boolean;
+procedure LeggiOpzioni(const ATesto: string);
 var s: TStringStream; ini: TMemIniFile;
 begin
-  ini := nil;
   s := TStringStream.Create(ATesto);
+  ini := nil;
   try
     ini := TMemIniFile.Create(s);
-    Result := Trim(ini.ReadString(Testata, 'ricerca-web', '')) = 'si';
+    RicercaWeb := Trim(ini.ReadString(Testata, 'ricerca-web', '')) = 'si';
+    InvioEsiti := Trim(ini.ReadString(Testata, 'invio-esiti', '')) = 'si';
   finally
     ini.Free;
     s.Free;
@@ -352,7 +368,9 @@ begin
   AScartate := '';
   nuove := nil;
   Result := LeggiElenco(ATesto, quPubblico, nuove, AScartate);
-  RicercaWeb := Result and WebAcceso(ATesto);
+  RicercaWeb := False;
+  InvioEsiti := False;
+  if Result then LeggiOpzioni(ATesto);
   LeggiElenco(AProva, quProva, nuove, AScartate);
   no := '';
   LeggiElenco(AMie, quMie, nuove, no);
@@ -422,6 +440,71 @@ begin
   if WineBuono(AWine) then Result := Result + 'wine=' + AWine + #10;
   if AFonte <> '' then Result := Result + 'fonte=' + AFonte + #10;
   Result := Result + 'data=' + FormatDateTime('yyyy-mm-dd', Date) + #10;
+end;
+
+function ExeDaInviare(const AFile: string): string;
+const Alfanumerico = ['a'..'z', 'A'..'Z', '0'..'9'];
+var exe: string; c: Char;
+begin
+  Result := '';
+  exe := ExtractFileName(AFile);
+  if (Length(exe) < 5) or (Length(exe) > 100) or not EndsText('.exe', exe) then Exit;
+  if not (exe[1] in Alfanumerico) then Exit;
+  for c in exe do
+    if not (c in Alfanumerico + [' ', '.', '_', '+', '(', ')', '-', '''']) then Exit;
+  Result := exe;
+end;
+
+function InviaEsitiRicette(const AExe, AVersione: string; ASintomo: TSintomo;
+  const AEsiti: TEsitiRicette): Boolean;
+const Destinazione = 'https://ita.demicons.it/ricette-travaso/ricevi-esiti.php';
+var invio, voce: TJSONObject; esiti: TJSONArray; esito: TEsitoRicetta;
+  id: TGUID; codice, c, o: string; n: TNomeRimedio; valido: Boolean;
+begin
+  Result := False;
+  if (AExe = '') or (ExeDaInviare(AExe) <> AExe) or not WineBuono(AVersione) or
+    (Length(AEsiti) = 0) or (Length(AEsiti) > 30) then Exit;
+  c := ExeSearch('curl', GetEnvironmentVariable('PATH'));
+  if (c = '') or (CreateGUID(id) <> 0) then Exit;
+  codice := LowerCase(Copy(GUIDToString(id), 2, 36));
+  invio := TJSONObject.Create;
+  try
+    invio.Add('formato', 1);
+    invio.Add('invio', codice);
+    invio.Add('travaso', AVersione);
+    invio.Add('sistema', {$IFDEF DARWIN}'macos'{$ELSE}'linux'{$ENDIF});
+    invio.Add('exe', AExe);
+    invio.Add('sintomo', Sintomi[ASintomo]);
+    esiti := TJSONArray.Create;
+    invio.Add('esiti', esiti);
+    for esito in AEsiti do
+    begin
+      valido := False;
+      for n in NomiRimedi do
+        if n.Nome = esito.Rimedio then
+        begin
+          valido := True;
+          Break;
+        end;
+      if not valido or not WineBuono(esito.Wine) then Exit;
+      voce := TJSONObject.Create;
+      esiti.Add(voce);
+      voce.Add('rimedio', esito.Rimedio);
+      voce.Add('wine', esito.Wine);
+      voce.Add('scheda', Marche[esito.Scheda]);
+      voce.Add('funziona', esito.Funziona);
+    end;
+    try
+      Result := RunCommand(c, ['--disable', '-fsS', '--proto', '=https',
+        '--max-time', '8', '--retry', '1', '--retry-max-time', '9', '--max-filesize', '1024',
+        '--header', 'Content-Type: application/json', '--data-binary', invio.AsJSON, '--', Destinazione],
+        o) and (Trim(o) = '{"ricevuto":true}');
+    except
+      on E: EProcess do Result := False;
+    end;
+  finally
+    invio.Free;
+  end;
 end;
 
 function ScaricaElenco(const AFile: string): Boolean;

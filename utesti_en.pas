@@ -10,7 +10,7 @@ type
   TCoppia = record It, En: string; end;
 
 const
-  TestiEN: array[0..501] of TCoppia = (
+  TestiEN: array[0..512] of TCoppia = (
     (It: '» ';
      En: '” '),
     (It: 'Si vede nero o male';
@@ -23,8 +23,8 @@ const
      En: 'It''s slow or freezes'),
     (It: 'Altro...';
      En: 'Something else...'),
-    (It: 'Cerca un programma';
-     En: 'Search for a program'),
+    (It: 'Clicca e cerca applicazioni';
+     En: 'Click to search for apps'),
     (It: 'Installate';
      En: 'Installed'),
     (It: 'Installate · %d';
@@ -1014,7 +1014,30 @@ const
     (It: ', versione ';
      En: ', version '),
     (It: 'Consigliata.';
-     En: 'Recommended.'));
+     En: 'Recommended.'),
+    (It: 'Consigliata';
+     En: 'Recommended'),
+    (It: 'Altre alternative';
+     En: 'Other alternatives'),
+    (It: 'Copia nome';
+     En: 'Copy name'),
+    (It: 'Per Linux, dal catalogo di %s (RPM)';
+     En: 'For Linux, from the %s repository (RPM)'),
+    (It: 'Ho copiato «%s». Cercalo nel gestore dei pacchetti.';
+     En: 'Copied “%s”. Look it up in your package manager.'),
+    (It: 'Apri la pagina del programma';
+     En: 'Open the application page'),
+    (It: 'Scarica';
+     En: 'Download'),
+    (It: 'Vuoi condividere con Travaso il risultato della prova di «%s»? Inviamo a ita.demicons.it il nome del file, il problema, i rimedi provati, l''esito, la marca della scheda video, il sistema e le versioni di Wine e Travaso.';
+     En: 'Share your test results for “%s” with Travaso? We send the file name, problem, fixes tested, their results, graphics card vendor, operating system, and Wine and Travaso versions to ita.demicons.it.'),
+    (It: 'Invia';
+     En: 'Send'),
+    (It: 'Risultati delle ricette inviati.';
+     En: 'Recipe results sent.'),
+    (It: 'Non sono riuscito a inviare i risultati delle ricette.';
+     En: 'Could not send recipe results.'));
+
 
 implementation
 

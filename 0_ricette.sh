@@ -14,9 +14,14 @@ T=bin/linux/travaso
 D=$(mktemp -d); trap 'rm -rf "${D:?}"' EXIT
 F="$D/ricette.txt"; P="$D/da-provare.txt"
 printf '[travaso-ricette]\nformato=1\n' | tee "$F" > "$P"
-# L'interruttore della ricerca sul web: sta solo nell'elenco delle confermate.
-web=$(tr -d '\r' < ricette/OPZIONI.txt | sed -n 's/^ricerca-web=//p')
-case "$web" in si|no) echo "ricerca-web=$web" >> "$F";; *) errore "ricette/OPZIONI.txt: ci vuole ricerca-web=si oppure ricerca-web=no.";; esac
+# Le opzioni sono pubblicate solo nell'elenco delle confermate.
+for opzione in ricerca-web invio-esiti; do
+  valore=$(tr -d '\r' < ricette/OPZIONI.txt | sed -n "s/^$opzione=//p")
+  case "$valore" in
+    si|no) printf '%s=%s\n' "$opzione" "$valore" >> "$F";;
+    *) errore "ricette/OPZIONI.txt: ci vuole $opzione=si oppure $opzione=no.";;
+  esac
+done
 n=0; m=0
 bom=$(printf '\357\273\277')
 cr=$(printf '\r')
@@ -38,7 +43,7 @@ rm -f "$D/una"
 for f in "$F" "$P"; do
   doppi=$(grep '^\[' "$f" | tr 'A-Z' 'a-z' | sort | uniq -d)
   [ -z "$doppi" ] || errore "Lo stesso programma c'è due volte: $doppi (per la seconda ricetta scrivi [Programma.exe#2])"
-  grep '^[^;[]' "$f" | grep -vE '^(formato|ricerca-web|sintomo|rimedio|subito|mac|stato|conferme|fallite|schede|wine|fonte|data|avviso\.(it|en)|consiglio\.(it|en))=' &&
+  grep '^[^;[]' "$f" | grep -vE '^(formato|ricerca-web|invio-esiti|sintomo|rimedio|subito|mac|stato|conferme|fallite|schede|wine|fonte|data|avviso\.(it|en)|consiglio\.(it|en))=' &&
     errore "Queste righe non sono giuste (ogni testo sta su una riga sola)."
   [ "$(wc -c < "$f")" -le 262144 ] || errore "$(basename "$f") è troppo grande: Travaso legge fino a 256 KB."
 done

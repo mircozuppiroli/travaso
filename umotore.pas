@@ -45,7 +45,7 @@ type
     FRete: TRete;
     {$ENDIF}
     FA: TAnalisi;
-    FWine, FLog: string;
+    FWine, FLog, FErroriOCX: string;
     FBase: string;           // versione di Wine bloccata per questo programma
     FSintomo: TSintomo;      // quello che si sta valutando
     FProvataIA: Boolean;
@@ -78,7 +78,7 @@ type
     procedure Stato(I: Integer; S: TStato);
     procedure Aggiungi(T: TTipoPasso; const S: string; C: Integer = -1);
     function Esegui(const AProg: string; const AArgs: array of string;
-      APassoNota: Integer = -1; const AFile: string = ''): Integer;
+      APassoNota: Integer = -1; const AFile: string = ''; ATimeout: Integer = 0): Integer;
     function Wine(const AArgs: array of string): Integer;
     function FileIni(const S, K, D: string): string;
     procedure ScriviIni(const S, K, V: string);
@@ -136,6 +136,7 @@ type
     procedure ValutaOra;
     procedure AspettaInstallatore;
     procedure EseguiInstaller;
+    procedure RegistraOCX;
     function Nuovo(const F: string): Boolean;
     function TrovaInstallato: Boolean;
     function Comp4(const ADll: string): Integer;
@@ -584,8 +585,8 @@ begin
 end;
 
 function TMotore.Esegui(const AProg: string; const AArgs: array of string;
-  APassoNota: Integer; const AFile: string): Integer;
-var p: TProcess; i: Integer; s: string; sr: TSearchRec;
+  APassoNota: Integer; const AFile: string; ATimeout: Integer): Integer;
+var p: TProcess; i: Integer; s: string; sr: TSearchRec; inizio: QWord;
 begin
   p := TProcess.Create(nil);
   try
@@ -607,6 +608,10 @@ begin
       { Winetricks e gli altri devono trovare il Wine di questo ambiente. }
       if StartsStr('PATH=', s) and (Pos('/', FWine) > 0) then
         s := 'PATH=' + ExtractFilePath(FWine) + ':' + Copy(s, 6, MaxInt);
+      {$IFDEF DARWIN}
+      if StartsStr('PATH=', s) then
+        s := s + ':' + ExtractFilePath(ParamStr(0)) + ':/usr/local/bin:/opt/local/bin:/opt/homebrew/bin';
+      {$ENDIF}
       if not (StartsStr('WINE', s)) then p.Environment.Add(s);
     end;
     p.Environment.Add('WINEPREFIX=' + FPrefix);
@@ -627,6 +632,7 @@ begin
     if FArgs = #1 then s := s + ';mscoree,mshtml=';
     p.Environment.Add('WINEDLLOVERRIDES=' + s);
     p.Execute;
+    inizio := GetTickCount64;
     while p.Running do
     begin
       Sleep(150);
@@ -642,6 +648,11 @@ begin
       begin
         p.Terminate(1);
         raise EStop.Create(Tr('Interrotto.'));
+      end;
+      if (ATimeout > 0) and (GetTickCount64 - inizio >= QWord(ATimeout) * 1000) then
+      begin
+        p.Terminate(124);
+        Break;
       end;
     end;
     Result := p.ExitStatus;
@@ -1439,6 +1450,17 @@ var l: TStringList; f, d, a, u, n: string; best: Int64; sr: TSearchRec;
   voto, migliore: Integer;
 begin
   Result := False;
+  { Il setup di WinLive installa anche K-Lite, che crea collegamenti propri. }
+  if StartsText('WinLive', FA.Nome) then
+  begin
+    f := FPrefix + '/drive_c/Program Files (x86)/WinLiveFREE/WinliveF.exe';
+    if FileExists(f) then
+    begin
+      FExe := f;
+      FArgs := '';
+      Exit(True);
+    end;
+  end;
   l := TStringList.Create;
   try
     { 1: i collegamenti creati dal setup. }
@@ -1581,11 +1603,76 @@ begin
       else
         raise EStop.Create(Tr('L''installazione è finita, ma non trovo il programma installato.'));
     FCartella := ExtractFilePath(FExe);
+    RegistraOCX;
   finally
     DeleteFile(FPrefix + '/installazione');
     CollegaCartelle(FPrefix);
     dopo.Free; prima.Free;
   end;
+end;
+
+{ Alcuni setup non riescono a registrare i controlli ActiveX sotto Wine.
+  Dopo aver copiato i file, li registriamo con il regsvr32 della stessa bitness
+  e annotiamo ogni risultato nel registro di Travaso. }
+procedure TMotore.RegistraOCX;
+var fileWindows, regsvr, riga: string; n, bit: Integer;
+  analisi: TAnalisi;
+
+  function WindowsPath(const F: string): string;
+  var base: string;
+  begin
+    base := IncludeTrailingPathDelimiter(FPrefix) + 'drive_c/';
+    if StartsStr(base, F) then
+      Result := 'C:\' + StringReplace(Copy(F, Length(base) + 1, MaxInt), '/', '\', [rfReplaceAll])
+    else
+      Result := 'Z:' + StringReplace(F, '/', '\', [rfReplaceAll]);
+  end;
+
+  procedure Cerca(const D: string);
+  var f: string; voce: TSearchRec;
+  begin
+    if FindFirst(IncludeTrailingPathDelimiter(D) + '*', faAnyFile, voce) <> 0 then Exit;
+    repeat
+      if (voce.Name = '.') or (voce.Name = '..') then Continue;
+      f := IncludeTrailingPathDelimiter(D) + voce.Name;
+      if (voce.Attr and faDirectory) <> 0 then
+      begin
+        if (voce.Attr and faSymLink) = 0 then Cerca(f);
+        Continue;
+      end;
+      if not EndsText('.ocx', voce.Name) then Continue;
+      bit := FA.Bit;
+      analisi := TAnalisi.Create;
+      try
+        try
+          analisi.Leggi(f);
+          if analisi.Bit > 0 then bit := analisi.Bit;
+        except
+          { Se il file non e' un PE leggibile, si prova con la bitness del programma. }
+        end;
+      finally
+        analisi.Free;
+      end;
+      if bit = 64 then regsvr := 'C:\windows\system32\regsvr32.exe'
+      else regsvr := 'C:\windows\syswow64\regsvr32.exe';
+      fileWindows := WindowsPath(f);
+      n := Wine([regsvr, '/s', fileWindows]);
+      if n = 0 then
+        Dettaglio('OCX registrato con successo: ' + fileWindows)
+      else
+      begin
+        riga := fileWindows + ' (regsvr32, codice ' + IntToStr(n) + ')';
+        FErroriOCX := FErroriOCX + riga + LineEnding;
+        Dettaglio('OCX non registrato: ' + riga);
+      end;
+    until FindNext(voce) <> 0;
+    FindClose(voce);
+  end;
+
+begin
+  FErroriOCX := '';
+  if (FCartella = '') or not DirectoryExists(FCartella) then Exit;
+  Cerca(ExcludeTrailingPathDelimiter(FCartella));
 end;
 
 { Il programma visto da Wine: su un server, col suo disco. }
@@ -2033,10 +2120,17 @@ begin
   q := FDir + '/domanda.txt'; g := FDir + '/scelte.txt'; o := FDir + '/risposta.txt';
   ScriviTutto(q, ADomanda);
   ScriviTutto(g, AGrammatica);
+  {$IFDEF DARWIN}
+  Esegui('/bin/sh', ['-c', 'cd ' + Quota(d + 'motore') + ' && exec ' +
+    './llama-completion -m ' + Quota(d + 'modello.gguf') + ' --device none -c 4096 -n ' + IntToStr(AParole) + ' --temp 0 ' +
+    '-no-cnv --no-display-prompt --grammar-file ' + Quota(g) + ' -f ' + Quota(q) +
+    ' >' + Quota(o) + ' 2>/dev/null'], -1, '', 180);
+  {$ELSE}
   Esegui('/bin/sh', ['-c', 'cd ' + Quota(d + 'motore') + ' && LD_LIBRARY_PATH=. exec timeout 180 ' +
     './llama-completion -m ' + Quota(d + 'modello.gguf') + ' --device none -c 4096 -n ' + IntToStr(AParole) + ' --temp 0 ' +
     '-no-cnv --no-display-prompt --grammar-file ' + Quota(g) + ' -f ' + Quota(q) +
     ' >' + Quota(o) + ' 2>/dev/null']);
+  {$ENDIF}
   Result := LeggiTutto(o);
   DeleteFile(q); DeleteFile(g); DeleteFile(o);
 end;
@@ -2056,7 +2150,7 @@ procedure TMotore.Stacca;
 var k: Integer;
 begin
   { Wine scrive il registro di Windows ogni 30 secondi se resta aperto. }
-  if Esegui('timeout', ['4', 'wineserver', '-w']) <> 0 then
+  if Esegui('wineserver', ['-w'], -1, '', 4) <> 0 then
     for k := 1 to 64 do
     begin
       Sleep(500);
@@ -2067,7 +2161,7 @@ begin
   Spazio(Comune);
   ForceDirectories(Privato);
   UsaPrefisso(Privato);         // da qui, se qualcosa va storto, si butta
-  if Esegui('cp', ['-a', '--reflink=auto', '--', Comune + '/.', Privato]) <> 0 then
+  if Esegui('cp', ['-a', {$IFNDEF DARWIN}'--reflink=auto',{$ENDIF} '--', Comune + '/.', Privato]) <> 0 then
     raise EStop.Create(Tr('Manca spazio sul disco.'));
   { Pronto solo se alla fine funziona. }
   ScriviIniIn(Privato + '/ambiente.ini', 'ambiente', 'pronto', '0');
@@ -2141,6 +2235,7 @@ end;
 procedure TMotore.PreparaAccess(I: Integer);
 
   function Pacco(const ANome, AUrl, AImpronta: string): string;
+  var diretta: string;
   begin
     Result := Cache + ANome;
     { Un file rovinato in riserva si toglie e si riprende. }
@@ -2151,8 +2246,21 @@ procedure TMotore.PreparaAccess(I: Integer);
       except
         on EStop do ;
       end;
-    Scarica(AUrl, Result, Tr('il supporto per gli archivi Access'), I);
-    VerificaImpronta(Result + '.parziale', AImpronta, Tr('gli archivi Access'));
+    diretta := 'https://' + Copy(AUrl, Pos('download.microsoft.com/', AUrl), MaxInt);
+    if ANome = 'Jet40SP8_9xNT.exe' then
+      diretta := LowerCase(diretta);
+    try
+      Scarica(diretta, Result, ANome, I);
+      VerificaImpronta(Result + '.parziale', AImpronta, ANome);
+    except
+      on EStop do
+      begin
+        if Annullato then raise;
+        DeleteFile(Result + '.parziale');
+        Scarica(AUrl, Result, ANome, I);
+        VerificaImpronta(Result + '.parziale', AImpronta, ANome);
+      end;
+    end;
     RenameFile(Result + '.parziale', Result);
   end;
 
@@ -2332,6 +2440,7 @@ begin
     'quartz': Result := Tr('il lettore audio e video di Windows');
     'xact': Result := Tr('l''audio dei giochi');
     'dotnet48': Result := Tr('il .NET completo di Microsoft');
+    'vb6run': Result := Tr('il supporto per Visual Basic 6');
     'ie8': Result := Tr('le pagine web di Internet Explorer 8');
   else
     Result := AId;
@@ -2354,6 +2463,8 @@ begin
       { Un avvio con i messaggi che il programma mostra all'utente. }
       Dice(I, Tr('cerco una soluzione...'), Tr('Apro il programma e leggo gli errori che lascia, per capire che cosa gli manca.'));
       reg := ErroriDaVivo;
+      if FErroriOCX <> '' then
+        reg := reg + LineEnding + 'OCX registration failures:' + LineEnding + FErroriOCX;
       cura := Certa(reg, fatte);
       if cura = '' then
       begin
@@ -2372,6 +2483,7 @@ begin
         Tr('Aggiungo ') + NomeCura(cura) + Tr('. Può volerci qualche minuto.'));
       PrendiRicette(I);
       if MettiRicetta(cura) <> 0 then Continue;
+      if FErroriOCX <> '' then RegistraOCX;
       Dice(I, Tr('riprovo...'), Tr('L''ho aggiunto: riapro il programma e guardo se adesso parte.'));
       if ProvaUna(I, 40, ATerminale, altro) then
       begin
@@ -2532,6 +2644,11 @@ begin
           ScriviLancio;
         end;
         Messaggio := Tr('Si è aperto') + IfThen(tit <> '', Tr(': «') + tit + Tr('»'), '') + '.';
+        if FErroriOCX <> '' then
+        begin
+          ChiudiProgramma(IdProg);
+          CuraIA(I, terminale);
+        end;
         Exit;
       end;
       Sleep(500);
@@ -2556,10 +2673,18 @@ begin
   {$ENDIF}
   if ricetta then
   begin
-    if ProvaRicetta(I, terminale, motivo) then Exit;
+    if ProvaRicetta(I, terminale, motivo) then
+    begin
+      if FErroriOCX <> '' then CuraIA(I, terminale);
+      Exit;
+    end;
     TogliRicettaProgramma;
   end;
-  if ProvaScheda(I, 90, terminale, motivo) then Exit;
+  if ProvaScheda(I, 90, terminale, motivo) then
+  begin
+    if FErroriOCX <> '' then CuraIA(I, terminale);
+    Exit;
+  end;
 
   { Wine dice quale pezzo ha cercato: se e' il motore di Access, lo aggiungo. }
   if not AccessPronto and (FA.Bit = 32) and
@@ -2825,11 +2950,14 @@ begin
   if (r = 126) or (r = 127) then
     raise EStop.Create(Tr('Senza la password del computer non posso installarlo.'));
   {$IFNDEF DARWIN}
-  if Linux.Modo = mFile then f := VoceDelPacchetto(Linux.Id)
-  else {$ENDIF} f := VoceSistema(Linux.Voce);
+  f := VoceSistema(Linux.Voce, True);
+  if (r = 0) and ((f = '') or (Linux.Modo = mFile)) then f := VoceDelPacchetto(Linux.Id);
+  {$ELSE}
+  f := VoceSistema(Linux.Voce);
+  {$ENDIF}
   if (r <> 0) and (Linux.Modo = mFile) then
     raise EStop.Create(Tr('L''installazione del .deb non è riuscita. Nei Dettagli c''è il motivo.'));
-  if (r = 0) and (f = '') and (Linux.Modo = mFile) then
+  if (r = 0) and (f = '') then
   begin
     { Senza voce di menu non c'e' niente da aprire: resta nell'elenco, per
       poterlo disinstallare. }
@@ -3403,7 +3531,31 @@ begin
 end;
 
 procedure TMotore.ValutaOra;
-var i, n, w: Integer; altro, nome: string; web: TMenzioni;
+var i, n, w: Integer; altro, nome, exeInvio: string; web: TMenzioni;
+  esiti: TEsitiRicette; interrotta: Boolean;
+
+  procedure Annota(ARiuscito: Boolean);
+  var esito: TEsitoRicetta;
+  begin
+    if exeInvio = '' then Exit;
+    esito.Rimedio := NomeDiRiga(Passi[i].Comp);
+    if esito.Rimedio = '' then Exit;
+    esito.Wine := VersioneDi(FPrefix);
+    if FNvidia then esito.Scheda := maNvidia else esito.Scheda := MarcaScheda;
+    esito.Funziona := ARiuscito;
+    esiti := Concat(esiti, [esito]);
+  end;
+
+  procedure OffriInvio;
+  begin
+    if interrotta or (Length(esiti) = 0) or not Assigned(Chiedi) then Exit;
+    if not Chiedi(Format(Tr('Vuoi condividere con Travaso il risultato della prova di «%s»? Inviamo a ita.demicons.it il nome del file, il problema, i rimedi provati, l''esito, la marca della scheda video, il sistema e le versioni di Wine e Travaso.'), [exeInvio]),
+      Tr('Invia'), Tr('Salta')) then Exit;
+    if Annullato then Exit;
+    if InviaEsitiRicette(exeInvio, VersioneTravaso, FSintomo, esiti) then
+      Messaggio := Trim(Messaggio + ' ' + Tr('Risultati delle ricette inviati.'))
+    else Messaggio := Trim(Messaggio + ' ' + Tr('Non sono riuscito a inviare i risultati delle ricette.'));
+  end;
 
   procedure Ora(const ANota, ASpiega: string);
   begin
@@ -3453,8 +3605,10 @@ var i, n, w: Integer; altro, nome: string; web: TMenzioni;
           Stato(i, stFatto);
           Messaggio := Trim(Tr('Bene, da ora si apre sempre così.') + ' ' + Limite);
           Riuscito := True;
+          Annota(True);
           Exit(True);
         end;
+        if m = mgNo then Annota(False);
         ButtaCopia;
         if m = mgBasta then raise EStop.Create(Tr('Interrotto.'));
       end;
@@ -3472,11 +3626,15 @@ var i, n, w: Integer; altro, nome: string; web: TMenzioni;
 begin
   i := 0;
   web := nil;
+  esiti := nil;
+  exeInvio := '';
+  interrotta := False;
   try
     try
       nome := FA.Nome;
       FA.Leggi(FExe);
       FA.Nome := nome;
+      if InvioEsiti and Assigned(Chiedi) then exeInvio := ExeDaInviare(FExe);
       ScriviTutto(FLog, 'Travaso: valuto ' + FExe + LineEnding);
       for i := 0 to High(Passi) do
       begin
@@ -3522,7 +3680,8 @@ begin
     except
       on E: Exception do
       begin
-        Messaggio := IfThen(E.Message = Tr('Interrotto.'), Tr('Mi sono fermato: il programma è rimasto com''era.'), E.Message);
+        interrotta := Annullato or (E.Message = Tr('Interrotto.'));
+        Messaggio := IfThen(interrotta, Tr('Mi sono fermato: il programma è rimasto com''era.'), E.Message);
         if i <= High(Passi) then Stato(i, stErrore);
       end;
     end;
@@ -3533,6 +3692,7 @@ begin
       Annullato := False;
       ButtaCopia;
     end;
+    OffriInvio;
   end;
 end;
 

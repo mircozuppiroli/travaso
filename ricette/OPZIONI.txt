@@ -1,2 +1,3 @@
 ; Vedi LEGGIMI.txt. Mettere "si" solo dopo il permesso di WineHQ.
 ricerca-web=no
+invio-esiti=no

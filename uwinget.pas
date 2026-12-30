@@ -35,9 +35,7 @@ function CatalogoPronto: Boolean;
 function CercaWinget(const ANome: string): TTrovati;
 { Le versioni per Linux e quelle per Windows. }
 procedure CercaTutto(const ANome: string; ACatalogo: Boolean; out ALinux: TVersioni; out ATrovati: TTrovati);
-{ In che ordine mostrarli: chi si chiama proprio cosi' sta in cima.
-  i >= 0 = ATrovati[i]; i < 0 = ALinux[-1 - i]. }
-function OrdineTrovati(const ANome: string; const ALinux: TVersioni; const ATrovati: TTrovati): TBoundArray;
+function PaginaWinget(const T: TTrovato): string;
 function LeggiScheda(const T: TTrovato): TScheda;
 { Rende il file da aprire, gia' controllato. '' se annullato. }
 function ScaricaVerificato(const S: TScheda; AAvanza: TAvanza): string;
@@ -255,7 +253,16 @@ begin
     if v.Modo <> mNessuno then begin SetLength(ALinux, 1); ALinux[0] := v; end;
     Exit;
   end;
-  if ACatalogo then ATrovati := CercaWinget(ANome);
+  if ACatalogo then
+    try
+      ATrovati := CercaWinget(ANome);
+    except
+      on E: EWinget do
+      begin
+        ALinux := Concat(CercaPerParole(ANome), CercaAltriFormati(ANome));
+        raise;
+      end;
+    end;
   { Con il nome per esteso e l'autore si riconosce meglio la versione Linux. }
   v := Default(TVersione);
   if (ATrovati <> nil) and (ATrovati[0].Voto = 0) then
@@ -265,69 +272,23 @@ begin
   l := CercaPerParole(ANome);
   if v.Modo <> mNessuno then
   begin
-    { Se e' anche fra questi, si prende di qui: c'e' la versione, e il deb accanto. }
     k := -1;
     for i := 0 to High(l) do
-      if (k < 0) and (l[i].Modo = v.Modo) and (l[i].Id = v.Id) then k := i;
+      if (l[i].Modo = v.Modo) and (l[i].Id = v.Id) then
+      begin
+        k := i;
+        Break;
+      end;
     if k >= 0 then
     begin
       l[k].Dubbio := v.Dubbio;
       l[k].Frase := v.Frase;
-      if l[k].Gemella then Dec(k);
-      l[k].Sicura := not v.Dubbio;
-      ALinux := Copy(l, k, 1);
-      if (k < High(l)) and l[k + 1].Gemella then ALinux := Copy(l, k, 2);
-      Delete(l, k, Length(ALinux));
-    end
-    else begin
-      v.Sicura := not v.Dubbio;
-      ALinux := [v];
-      { Stesso nome: di solito e' lui, gia' installato o dal suo sito. }
-      if v.Modo in [mWeb, mPresente, mUfficiale] then
-        for i := High(l) downto 0 do if Prodotto(l[i].Nome) = Prodotto(v.Nome) then Delete(l, i, 1);
+      v := l[k];
+      Delete(l, k, 1);
     end;
+    ALinux := [v];
   end;
-  ALinux := Concat(ALinux, l);
-  { Trovato proprio lui per Linux: i nomi solo simili per Windows sono rumore. }
-  k := 3;
-  for v in ALinux do if v.Sicura or (Prodotto(v.Nome) = Prodotto(ANome)) then k := 0;
-  for i := 0 to High(ATrovati) do
-    if ATrovati[i].Voto > 0 then
-    begin
-      if i + k < Length(ATrovati) then SetLength(ATrovati, i + k);
-      Break;
-    end;
-end;
-
-function OrdineTrovati(const ANome: string; const ALinux: TVersioni; const ATrovati: TTrovati): TBoundArray;
-var q: string; g, i: Integer;
-
-  { Prima Linux, poi Windows. In cima a tutti chi si chiama proprio cosi': se
-    e' solo per Windows, l'utente cercava lui. }
-  function Gruppo(I: Integer): Integer;
-  var i2: Integer;
-  begin
-    if I >= 0 then
-    begin
-      if Prodotto(ATrovati[I].Nome) = q then Exit(0);
-      { Il soprannome, come "word": in cima solo se per Linux non c'e' lui. }
-      for i2 := 0 to High(ALinux) do if Gruppo(-1 - i2) = 0 then Exit(2);
-      Exit(IfThen(ATrovati[I].Voto = 0, 0, 2));
-    end;
-    { Certi nomi veri stanno solo nell'Id: org.gimp.GIMP. }
-    with ALinux[-1 - I] do
-      Result := IfThen(Sicura or (Prodotto(Nome) = q) or EndsText('.' + Trim(ANome), Id), 0, 1);
-  end;
-
-begin
-  Result := nil;
-  q := Prodotto(ANome);
-  for g := 0 to 2 do
-  begin
-    for i := 0 to High(ALinux) do
-      if not ALinux[i].Gemella and (Gruppo(-1 - i) = g) then Insert(-1 - i, Result, Length(Result));
-    for i := 0 to High(ATrovati) do if Gruppo(i) = g then Insert(i, Result, Length(Result));
-  end;
+  ALinux := Concat(ALinux, l, CercaAltriFormati(ANome));
 end;
 
 { MSZIP: blocchi da 32 KB. Nel primo c'e' l'ultima versione, che e' quella
@@ -490,17 +451,15 @@ begin
     else raise EWinget.Create(Tr('«') + S.Nome + Tr('» non ha un installatore adatto a questo computer.'));
 end;
 
-function LeggiScheda(const T: TTrovato): TScheda;
+function LeggiManifesto(const T: TTrovato; var AVersione: string; ASecondi: Integer): string;
 const Rete = 'Non riesco a leggere il catalogo dei programmi. Controlla la connessione.';
   Rotto = 'Le informazioni su questo programma non sono quelle previste: per sicurezza mi fermo.';
 var f, y, via, imp, r: string; preso: Boolean;
 begin
-  Result := Default(TScheda);
-  Result.Id := T.Id; Result.Nome := T.Nome; Result.Versione := T.Versione;
   ForceDirectories(Cartella);
-  f := Cartella + 'scheda.' + IntToStr(GetProcessID);
+  f := GetTempFileName(Cartella, 'scheda-');
   try
-    if not Prendi(Base + 'packages/' + T.Id + '/' + Copy(T.Impronta, 1, 8) + '/versionData.mszyml', f, 30) then
+    if not Prendi(Base + 'packages/' + T.Id + '/' + Copy(T.Impronta, 1, 8) + '/versionData.mszyml', f, ASecondi) then
       raise EWinget.Create(Tr(Rete));
     if ImprontaDi(f) <> T.Impronta then raise EWinget.Create(Tr(Rotto));
     y := PrimoBlocco(LeggiTutto(f));
@@ -512,18 +471,53 @@ begin
       begin
         if preso then Break;
         preso := True;
-        Result.Versione := Valore(Copy(r, 5, MaxInt));
+        AVersione := Valore(Copy(r, 5, MaxInt));
       end
       else if StartsStr('  rP:', r) then via := Valore(Copy(r, 6, MaxInt))
       else if StartsStr('  s256H:', r) then imp := LowerCase(Valore(Copy(r, 9, MaxInt)));
     end;
     if (via = '') or (Length(imp) <> 64) then raise EWinget.Create(Tr(Rotto));
-    if not Prendi(Base + via, f, 30) then raise EWinget.Create(Tr(Rete));
+    if not Prendi(Base + via, f, ASecondi) then raise EWinget.Create(Tr(Rete));
     if ImprontaDi(f) <> imp then raise EWinget.Create(Tr(Rotto));
-    ScegliInstaller(LeggiTutto(f), Result);
+    Result := LeggiTutto(f);
   finally
     DeleteFile(f);
   end;
+end;
+
+function LeggiScheda(const T: TTrovato): TScheda;
+var manifesto: string;
+begin
+  Result := Default(TScheda);
+  Result.Id := T.Id;
+  Result.Nome := T.Nome;
+  Result.Versione := T.Versione;
+  manifesto := LeggiManifesto(T, Result.Versione, 30);
+  ScegliInstaller(manifesto, Result);
+end;
+
+function PaginaWinget(const T: TTrovato): string;
+var riga, url, versione, manifesto: string; c: Char;
+begin
+  versione := T.Versione;
+  try
+    manifesto := LeggiManifesto(T, versione, 6);
+    for riga in SplitString(manifesto, #10) do
+      if StartsStr('PackageUrl:', TrimLeft(riga)) then
+      begin
+        url := PaginaWeb(Valore(Copy(TrimLeft(riga), Length('PackageUrl:') + 1, MaxInt)));
+        if url <> '' then Exit(url);
+      end;
+  except
+    on E: EWinget do ; // La scheda del pacchetto resta disponibile nel catalogo pubblico.
+  end;
+  Result := '';
+  if T.Id = '' then Exit;
+  for c in T.Id do
+    if not (c in ['a'..'z', 'A'..'Z', '0'..'9', '.', '-', '_']) then Exit;
+  if StartsStr('.', T.Id) or EndsStr('.', T.Id) or (Pos('..', T.Id) > 0) then Exit;
+  Result := 'https://github.com/microsoft/winget-pkgs/tree/master/manifests/' +
+    LowerCase(T.Id[1]) + '/' + StringReplace(T.Id, '.', '/', [rfReplaceAll]);
 end;
 
 function Pulito(const S: string): string;
