@@ -1,6 +1,7 @@
 [travaso-ricette]
 formato=1
 ricerca-web=no
+invio-esiti=no
 
 ; L'anteprima del video resta coperta di nero (CapCut 10.1, dicembre 2026).
 [CapCut.exe]
