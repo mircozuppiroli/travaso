@@ -97,3 +97,13 @@ Travaso non esegue niente che arrivi dal server: sceglie solo fra questi
 rimedi, che conosce gia'. Quello che non riconosce lo ignora.
 Un programma gia' installato non cambia da solo: la ricetta serve alle
 installazioni nuove e a "Valuta Malfunzionamenti".
+
+
+RISULTATI DELLE PROVE
+
+Dopo «Valuta Malfunzionamenti», Travaso può inviare gli esiti che l'utente
+ha indicato esplicitamente. Basta premere «Invia» nella richiesta di
+conferma. Il ricevitore su ita.demicons.it salva gli esiti per la revisione.
+Le ricette approvate si pubblicano nel catalogo GitHub con il flusso di
+0_ricette.sh. L'invio è disponibile quando la testata delle confermate
+contiene invio-esiti=si. Per la configurazione, vedi server-ricette/LEGGIMI.md.
